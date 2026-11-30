@@ -15,7 +15,7 @@ import type { DictationEvidence } from './evidence';
 import type { FeedbackRecord } from './log';
 import { emptyNextTimeWhy, fixLabel } from './result-view';
 import { hasWords } from './stage-diff';
-import { checkSelection, fixOrder, reviewProposals, type ReviewContext } from './validate';
+import { checkSelection, fixOrder, reviewProposals, type ReviewContext, type WordFix } from './validate';
 
 const FILLER = ['Abrel', 'Bexon', 'Corvia', 'Dunmar', 'Elvaro', 'Fintra', 'Gorvel', 'Halvik'];
 
@@ -150,7 +150,7 @@ describe('changed by the tidy-up: add the word, never a spelling of what only th
 		expect(labels(r)).toEqual(['Add “Nell” to your words']);
 		expect(r.fixes.some((f) => f.kind === 'spelling')).toBe(false);
 		expect(r.dropped.map((d) => d.reason)).toEqual([
-			'No spelling to save for “Q7”: the tidy-up changed that word, not the hearing. Adding “Nell” to your words helps the tidy-up keep it.',
+			'No spelling to save for “Q7”: the tidy-up wrote that word, not speech-to-text. Adding “Nell” to your words helps the tidy-up keep it.',
 		]);
 	});
 
@@ -167,6 +167,58 @@ describe('changed by the tidy-up: add the word, never a spelling of what only th
 		});
 		expect(r.fixes).toEqual([]);
 		expect(r.dropped[0]!.reason).toBe('“Nell” is already in your words, so there’s nothing to add.');
+	});
+});
+
+describe('review findings (Codex, 0.9.24)', () => {
+	const review = (ev: DictationEvidence, ps: unknown[], over: Partial<ReviewContext> = {}) =>
+		reviewProposals(ps.map((p) => ({ ...(p as object), issue: 0 })) as never, {
+			evidence: ev,
+			snapshot: snapshot(),
+			active: [],
+			history: [],
+			feedback: FEEDBACK,
+			layers: ['transcriber'],
+			...over,
+		});
+
+	test('a spelling from a common word is refused, and the named word is still offered', () => {
+		const ev = evidence('Ask no about the plan.', 'Ask no about the plan.');
+		const r = review(ev, [{ type: 'spelling', from: ['no'], to: 'Nell', scope: 'app', reason: 'r' }]);
+		expect(r.fixes.map((f) => fixLabel(f))).toEqual(['Add “Nell” to your words']);
+		expect(r.dropped[0]!.reason).toContain('too common');
+	});
+
+	test('a refused model spelling doesn’t stop the spelling of what was heard', () => {
+		const ev = evidence(MISHEARD, MISHEARD);
+		const r = review(
+			ev,
+			[
+				{ type: 'add_word', from: ['Q7'], to: 'Nell', scope: 'app', reason: 'r' },
+				{ type: 'spelling', from: ['Q7'], to: 'Nelle', scope: 'app', reason: 'r' },
+			],
+			{ wanted: HEARD_RIGHT },
+		);
+		expect(r.fixes.map((f) => fixLabel(f))).toEqual(['Add “Nell” to your words (heard as “Q7”)', 'Always write “Nell” for “Q7”']);
+		expect(r.fixes.map((f) => f.key)).toEqual(['p0', 'p0s']);
+	});
+
+	test('a word listed for other apps starts applying here, nothing raised', () => {
+		const snap = snapshot({ terms: [...FILLER.map((t, i) => term(t, 90 - i)), { ...term('Nell', 40), apps: ['other.exe'] }] });
+		const r = review(evidence(HEARD_RIGHT, MISHEARD), [{ type: 'add_word', from: [], to: 'Nell', scope: 'app', reason: 'r' }], {
+			snapshot: snap,
+			layers: ['style-prompt'],
+		});
+		const fix = r.fixes[0] as WordFix;
+		expect(fix.adjusted).toBe('“Nell” is in your words for other apps, so this adds it for Kite too.');
+		expect(fix.choices.app!.term.apps).toEqual(['other.exe', 'kite.exe']);
+		expect(fix.choices.app!.term.priority).toBe(40);
+	});
+
+	test('the tidy-up is named only when what speech-to-text wrote is known', () => {
+		const ev = { ...evidence(HEARD_RIGHT, MISHEARD), rawText: undefined };
+		const r = review(ev, [{ type: 'spelling', from: ['Q7'], to: 'Nell', scope: 'app', reason: 'r' }]);
+		expect(r.dropped[0]!.reason).toBe('No spelling to save for “Q7”: speech-to-text didn’t write it. Adding “Nell” to your words helps it come out right.');
 	});
 });
 

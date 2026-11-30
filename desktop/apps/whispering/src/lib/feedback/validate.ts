@@ -28,14 +28,14 @@ import {
 	validRuleId,
 	type CorrectionOp,
 } from '../profile/ops';
-import type { ProfileSnapshot } from '$lib/profile/types';
+import type { ProfileSnapshot, ProfileTerm } from '$lib/profile/types';
 import { builtInTitle, isDeviceStyleRef, styleRefOf } from '../profile/style-refs';
 import type { Layer, ModelProposal } from './contract';
 import { availableStyles, type DeviceStyleRef } from './prompt';
 import { spellingRefs, type DictationEvidence } from './evidence';
 import { hasWords } from './stage-diff';
 import { buildPrompt } from '../profile/prompt';
-import { coversApp, findWord, ladderStep, placeOf, withWord, type LadderStep, type WordStep } from './word-ladder';
+import { coversApp, effectOf, findWord, ladderStep, placeOf, withWord, type LadderStep, type WordStep } from './word-ladder';
 
 export const EXPRESSION_NAMES = ['Reserved', 'Subtle', 'Natural', 'Lively', 'Expressive'] as const;
 const DEFAULT_LEVEL = 2;
@@ -476,8 +476,26 @@ function reviewWord(
 		// Adding the word is the fix; one already listed for this app has nothing
 		// to add (one listed for other apps starts applying in this one).
 		const listed = findWord(snapshot, to);
-		if (listed && coversApp(listed, appId))
+		if (listed && (coversApp(listed, appId) || !appId))
 			return { reason: `${q(listed.text)} is already in your words, so there’s nothing to add.`, issue };
+		if (listed && appId) {
+			// The listed entry, now in this app too: nothing else changes (no priority raised).
+			const term: ProfileTerm = { ...listed, heardAs: [...listed.heardAs], apps: [...listed.apps, appId] };
+			const choice: WordChoice = { ok: true, step: 'add_word', term, replaces: listed, added: [], priority: null, widened: true, effect: effectOf(snapshot, appId, term) };
+			return {
+				kind: 'word',
+				key,
+				issue,
+				reason: p.reason,
+				step: 'add_word',
+				adjusted: `${q(listed.text)} is in your words for other apps, so this adds it for ${ctx.evidence.appName ?? 'this app'} too.`,
+				word: listed.text,
+				appId,
+				appName: ctx.evidence.appName ?? null,
+				defaultScope: 'app',
+				choices: { app: choice },
+			};
+		}
 		p = { type: 'add_word', from: [], to, scope: p.type === 'add_word' ? p.scope : 'app', reason: p.reason };
 	} else if (heard.length === 0 && p.type !== 'raise_priority')
 		return {
@@ -655,20 +673,20 @@ export function reviewProposals(
 	};
 
 	// 0.9.24: a word the person named in their feedback (or in what it should
-	// have said) always gets a lasting option. What the model offered itself,
-	// so an option added here never doubles one of its own.
+	// have said) always gets a lasting option.
 	const named = (w: string) => !isCommon(w) && (hasWords(ctx.feedback, w) || hasWords(wanted, w));
-	const modelWords = new Set(proposals.filter((p) => p.type === 'add_word' || p.type === 'heard_as' || p.type === 'raise_priority').map((p) => wordKey(p.to)));
-	const modelSpelled = proposals.flatMap((p) => (p.type === 'spelling' ? p.from : []));
-	let companions = 0;
-	/** "There's no spelling to fix", saying which step wrote the word when the texts show it. */
+	/** "There's no spelling to fix", naming the tidy-up only when the texts show it wrote the word. */
 	const noSpelling = (form: string, to: string, adding: boolean) => {
 		const tidy = ctx.evidence.tidyOutput;
-		const tidyMade = typeof tidy === 'string' && hasWords(tidy, form) && !hasWords(raw, form);
+		const tidyMade = !!ctx.evidence.rawText?.trim() && typeof tidy === 'string' && hasWords(tidy, form) && !hasWords(raw, form);
 		return `No spelling to save for ${q(form)}: ${
-			tidyMade ? 'the tidy-up changed that word, not the hearing' : 'speech-to-text didn’t write it'
+			tidyMade ? 'the tidy-up wrote that word, not speech-to-text' : 'speech-to-text didn’t write it'
 		}.${adding ? ` Adding ${q(to)} to your words helps ${tidyMade ? 'the tidy-up keep it' : 'it come out right'}.` : ''}`;
 	};
+	/** Proposals whose named word may get the other option too (after all of the model's own are reviewed). */
+	const later: { p: Extract<ModelProposal, { type: 'spelling' | 'add_word' | 'heard_as' }>; key: string; from: string[]; issue: number }[] = [];
+	/** Forms of spellings already saved from this review. */
+	const savedForms: string[] = [];
 	/** Whether a saved spelling of this form would fire on this text (the runtime matcher). */
 	const fires = (text: string, form: string) =>
 		applyCorrections(text, [pseudo([form], `\u0000${form}`, [EVERY_APP])]).changes.length > 0;
@@ -746,38 +764,48 @@ export function reviewProposals(
 		if (!skip.has(key)) {
 			const out = p.type === 'spelling' ? offerSpelling(from, p.to, p.reason, key, issue) : offerWord(p, from, key, issue, bare);
 			if (out) dropped.push(out);
-		} else if (p.type !== 'spelling') words.add(wordKey(p.to));
+		} else if (p.type === 'spelling') savedForms.push(...from);
+		else words.add(wordKey(p.to));
+		if (layer === 'transcriber' && named(p.to) && p.type !== 'raise_priority') later.push({ p, key, from, issue });
+	});
 
-		// 0.9.24: a misheard word the person named gets both lasting options:
-		// the spelling of what speech-to-text wrote, and the word in their words.
-		if (layer !== 'transcriber' || !named(p.to) || companions >= MAX_COMPANIONS) return;
+	// 0.9.24: a misheard word the person named gets both lasting options: the
+	// spelling of what speech-to-text wrote, and the word in their words. One
+	// is added only when the review doesn't already offer (or hasn't saved) it.
+	let companions = 0;
+	const spelled = (h: string) =>
+		savedForms.some((m) => sameForm(m, h)) || fixes.some((f) => f.kind === 'spelling' && f.from.some((g) => sameForm(g, h)));
+	for (const { p, key, from, issue } of later) {
+		if (companions >= MAX_COMPANIONS) break;
 		if (p.type === 'spelling') {
 			const k = `${key}a`;
-			if (modelWords.has(wordKey(p.to)) || words.has(wordKey(p.to))) return;
+			if (words.has(wordKey(p.to))) continue;
 			if (skip.has(k)) {
 				companions += 1;
 				words.add(wordKey(p.to));
-				return;
+				continue;
 			}
 			const out = offerWord(
 				{ type: 'add_word', from, to: p.to, scope: p.scope, reason: `Adds ${q(p.to)} to your words too, so it comes out right in other sentences.` },
 				from,
 				k,
 				issue,
+				true,
 			);
 			if (!out) companions += 1;
-		} else if (p.type === 'add_word' || p.type === 'heard_as') {
+		} else {
 			const k = `${key}s`;
 			const heard = from.filter((f) => !sameForm(f, p.to) && !isCommon(f) && fires(raw, f));
-			if (heard.length === 0 || heard.some((h) => modelSpelled.some((m) => sameForm(m, h)))) return;
+			if (heard.length === 0 || heard.some(spelled)) continue;
 			if (skip.has(k)) {
 				companions += 1;
-				return;
+				continue;
 			}
 			const out = offerSpelling(heard, p.to, `Also always writes ${q(p.to)} when speech-to-text writes ${heard.map(q).join(' or ')}.`, k, issue);
 			if (!out) companions += 1;
 		}
-	});
+	}
+	fixes.sort((a, b) => fixOrder(a.key) - fixOrder(b.key));
 	return { fixes, dropped };
 }
 
