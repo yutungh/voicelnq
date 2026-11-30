@@ -1,15 +1,15 @@
 /**
  * VoiceFlow 0.9.24: a name fix always has a lasting option. Feedback that
- * says a word is a name ("Q7 is actually Nell, it's her name") is offered
+ * says a word is a name ("Q7 should be Nell, that's a coworker") is offered
  * "Add Nell to your words", whichever step got it wrong; when speech-to-text
  * misheard it, the spelling of what it heard is offered too. A word with a
  * possessive ("Q7's") counts as the word speech-to-text wrote. Invented
  * words only.
  */
 import { describe, expect, test } from 'bun:test';
-import type { CorrectionOp } from '../profile/ops';
+import { parseOp, type CorrectionOp, type ProfileOp } from '../profile/ops';
 import type { ProfileSnapshot, ProfileTerm } from '$lib/profile/types';
-import { refreshPending } from './apply';
+import { applyFixes, refreshPending, undoFix, type Writers } from './apply';
 import { runFix, type FixResult } from './engine';
 import type { DictationEvidence } from './evidence';
 import type { FeedbackRecord } from './log';
@@ -37,10 +37,10 @@ function snapshot(over: Partial<ProfileSnapshot> = {}): ProfileSnapshot {
 }
 
 /** Speech-to-text wrote the name as "Q7's"; the tidy-up kept it. */
-const MISHEARD = 'Over Q7’s follow-up questions on budgets and timing.';
+const MISHEARD = 'Did Q7’s team send the oat milk order yet?';
 /** Speech-to-text wrote the name right; the tidy-up changed it. */
-const HEARD_RIGHT = 'Over Nell’s follow-up questions on budgets and timing.';
-const FEEDBACK = 'Q7 is actually Nell. It’s her name.';
+const HEARD_RIGHT = 'Did Nell’s team send the oat milk order yet?';
+const FEEDBACK = 'Q7 should be Nell, that’s a coworker.';
 
 function evidence(raw: string, tidy: string): DictationEvidence {
 	return {
@@ -72,7 +72,7 @@ const P = (type: string, over: Record<string, unknown> = {}) => ({
 	...over,
 });
 
-const answer = (layer: string, proposals: unknown[], corrected = 'Over Nell’s follow-up questions on budgets and timing.') => ({
+const answer = (layer: string, proposals: unknown[], corrected = HEARD_RIGHT) => ({
 	explanation: 'The name Nell came out wrong.',
 	corrected_text: corrected,
 	issues: [{ layer, summary: 'The name Nell came out wrong.', proposals }],
@@ -307,4 +307,75 @@ describe('the added options stay right across saves', () => {
 		const op: CorrectionOp = { schema: 'voiceflow-op', version: 1, id: 'x', device: 'd', createdAt: '', type: 'correction', from: ['Q7'], to: 'Nell', scope: { apps: ['*'] } };
 		expect(applyCorrections(MISHEARD, [op]).text).toBe(HEARD_RIGHT);
 	});
+});
+
+describe('saving and undoing an added option', () => {
+	function memoryWriters() {
+		const ops: ProfileOp[] = [];
+		let k = 0;
+		const base = () => {
+			k += 1;
+			return { schema: 'voiceflow-op' as const, version: 1 as const, id: `dev1-op${k}`, device: 'dev1', createdAt: `2026-11-30T00:00:${String(k).padStart(2, '0')}.000Z` };
+		};
+		const save = (body: Record<string, unknown>) => {
+			const op = parseOp({ ...base(), ...body });
+			if (!op) return { ok: false as const, message: 'bad' };
+			ops.push(op);
+			return { ok: true as const, op };
+		};
+		const writers: Writers = {
+			saveCorrection: async (c) => save({ type: 'correction', ...c }),
+			saveAppStyle: async (st) => save({ type: 'app-style', ...st }),
+			saveWord: async (w) => save({ type: 'term', term: w }),
+			async removeOp(target) {
+				const op = parseOp({ ...base(), type: 'tombstone', target })!;
+				ops.push(op);
+				return op;
+			},
+		};
+		return { ops, writers };
+	}
+	const asRecord = (result: FixResult): FeedbackRecord => ({
+		schema: 'voiceflow-feedback-draft',
+		version: 2,
+		id: 'fb-name-2',
+		device: 'dev1',
+		createdAt: '2026-11-30T00:00:00Z',
+		recordingId: 'rec-name',
+		rawText: MISHEARD,
+		feedback: FEEDBACK,
+		result,
+	});
+	const review = () => ({ snapshot: snapshot(), active: [], history: [], revision: 'rev-1' });
+
+	for (const [name, proposed, added] of [
+		['the spelling added beside the model’s word', 'add_word', 'p0s'],
+		['the word added beside the model’s spelling', 'spelling', 'p0a'],
+	] as const) {
+		test(`${name} saves, and its Undo takes back only it`, async () => {
+			const { ops, writers } = memoryWriters();
+			const record = asRecord(await find(evidence(MISHEARD, MISHEARD), answer('transcriber', [P(proposed, { from: ['Q7'], to: 'Nell', scope: 'everywhere' })])));
+			expect(record.result!.fixes.map((f) => f.key)).toEqual(['p0', added]);
+			const out = await applyFixes({
+				record,
+				selections: [{ key: added, scope: 'everywhere' }],
+				evidence: evidence(MISHEARD, MISHEARD),
+				review: review(),
+				revisionAfter: async () => 'rev-2',
+				writers,
+			});
+			if (!out.ok) throw new Error(out.message);
+			expect(ops).toHaveLength(1);
+			expect(ops[0]).toMatchObject(
+				added === 'p0s'
+					? { type: 'correction', from: ['Q7'], to: 'Nell', scope: { apps: ['*'] } }
+					: { type: 'term', term: { text: 'Nell', heardAs: ['Q7'], apps: ['*'] } },
+			);
+			const entry = out.record.applied!.find((a) => a.key === added)!;
+			const back = await undoFix({ record: out.record, opId: entry.opId, removeOp: writers.removeOp, revisionAfter: async () => 'rev-3' });
+			if (!back.ok) throw new Error(back.message);
+			expect(ops.at(-1)).toMatchObject({ type: 'tombstone', target: entry.opId });
+			expect(back.record.applied!.find((a) => a.key === added)!.undoneAt).toBeTruthy();
+		});
+	}
 });
