@@ -233,16 +233,18 @@ Answer with one JSON object that matches the schema:
   - "summary": one short plain line about this problem.
   - "proposals": lasting fixes for this problem, each with every field present (unused ones null or []):
     - "transcriber" layer, smallest first, only what is needed: "spelling" ("from": the wrong forms exactly as in "raw_transcript", "to": the right spelling, "scope" "app" or "everywhere"); "heard_as" ("to": a word in "vocabulary", "from": the forms speech-to-text wrote for it); "add_word" ("to": a word not in "vocabulary", "from": the forms written for it, "scope"); "raise_priority" ("to": a word in "vocabulary" with "in_transcriber_list" false, "from": the forms written for it).
+    - A name or term: when the feedback says a word is a name or a term, or how it is spelled, give that word a lasting fix. If speech-to-text wrote it wrong (the wrong form is in "raw_transcript"), the layer is "transcriber": "add_word" (or "heard_as" when it is in "vocabulary") with "from" the wrong forms as in "raw_transcript", and a "spelling" from those forms. If speech-to-text wrote it right or nearly right and tidy-up changed it, the layer is "style-prompt" with "add_word" ("from": the form in "raw_transcript" when it differs from the right spelling, else []); never a spelling from a form only tidy-up wrote.
     - "spelling" layer: "disable_spelling" ("spelling_ref": the bad spelling's ref; also when "can_turn_off" is false, so VoiceFlow can tell the user where to change it), and a "spelling" to replace it only if a different spelling is still needed. Never a spelling that reverses a saved one.
     - "expression" layer: "style_adjust" with "expression_delta" (-2..2: negative is more reserved, positive more lively; "expression" in the request is the level used, 0 to 4) and "style_id" null.
     - "app-context" layer: "style_adjust" with "style_id" (one id from "styles_available", or "raw") and/or "expression_delta", for this app from now on.
-    - "style-prompt", "delivery-privacy", "uncertain": only "none" (style changes from feedback come in a later version).
+    - "style-prompt": "add_word" for a name or term tidy-up changed (above); otherwise only "none" (style changes from feedback come in a later version).
+    - "delivery-privacy", "uncertain": only "none".
     - "none": no lasting fix is safe; say why in "reason".
   - Each proposal has a one-line "reason".
 
 Rules:
 - Propose a lasting fix only when the evidence shows a repeatable cause. A one-off wording preference is not one: correct the text and answer "none".
-- Never propose a spelling or word for a common word, a word that is correct elsewhere in the text, or a form that is not in the dictation's texts.
+- Never propose a spelling for a common word, a word that is correct elsewhere in the text, or a form that is not in the dictation's texts (for "transcriber": not in "raw_transcript"). Never add a common word; a word added with "from" [] must be one the user wrote in "feedback" or "wanted_text", or one in "raw_transcript".
 - In total at most 3 word fixes (spelling, heard_as, add_word, raise_priority, disable_spelling) and 1 style_adjust. When the feedback names more than that, still list every problem as an issue (up to 4): give the most important fixes and leave the rest out.`;
 
 export type FixRequestDataV2 = Omit<FixRequestData, 'applied_spellings' | 'vocabulary'> & {

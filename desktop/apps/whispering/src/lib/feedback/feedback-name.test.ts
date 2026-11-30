@@ -1,0 +1,258 @@
+/**
+ * VoiceFlow 0.9.24: a name fix always has a lasting option. Feedback that
+ * says a word is a name ("Q7 is actually Nell, it's her name") is offered
+ * "Add Nell to your words", whichever step got it wrong; when speech-to-text
+ * misheard it, the spelling of what it heard is offered too. A word with a
+ * possessive ("Q7's") counts as the word speech-to-text wrote. Invented
+ * words only.
+ */
+import { describe, expect, test } from 'bun:test';
+import type { CorrectionOp } from '../profile/ops';
+import type { ProfileSnapshot, ProfileTerm } from '$lib/profile/types';
+import { refreshPending } from './apply';
+import { runFix, type FixResult } from './engine';
+import type { DictationEvidence } from './evidence';
+import type { FeedbackRecord } from './log';
+import { emptyNextTimeWhy, fixLabel } from './result-view';
+import { hasWords } from './stage-diff';
+import { checkSelection, fixOrder, reviewProposals, type ReviewContext } from './validate';
+
+const FILLER = ['Abrel', 'Bexon', 'Corvia', 'Dunmar', 'Elvaro', 'Fintra', 'Gorvel', 'Halvik'];
+
+const term = (text: string, priority: number): ProfileTerm => ({ id: text.toLowerCase(), text, heardAs: [], priority, apps: ['*'], layer: 'personal' });
+
+function snapshot(over: Partial<ProfileSnapshot> = {}): ProfileSnapshot {
+	return {
+		id: 'snap-1',
+		user: 'tester',
+		terms: FILLER.map((t, i) => term(t, 90 - i)),
+		corrections: [],
+		styles: [],
+		defaults: { promptCharsEffective: 2000, promptTermsEffective: 50, fromLayer: {} },
+		privacy: {},
+		apps: [],
+		issues: [],
+		...over,
+	};
+}
+
+/** Speech-to-text wrote the name as "Q7's"; the tidy-up kept it. */
+const MISHEARD = 'Over Q7’s follow-up questions on budgets and timing.';
+/** Speech-to-text wrote the name right; the tidy-up changed it. */
+const HEARD_RIGHT = 'Over Nell’s follow-up questions on budgets and timing.';
+const FEEDBACK = 'Q7 is actually Nell. It’s her name.';
+
+function evidence(raw: string, tidy: string): DictationEvidence {
+	return {
+		schema: 'voiceflow-dictation-evidence',
+		version: 1,
+		recordingId: 'rec-name',
+		updatedAt: '2026-11-30T00:00:00Z',
+		appName: 'Kite',
+		appId: 'kite.exe',
+		rawText: raw,
+		tidyOutput: tidy,
+		deliveredText: tidy,
+		corrections: [],
+		styleId: 'profile:casual',
+		styleName: 'Casual',
+		outcome: 'pasted',
+	};
+}
+
+const P = (type: string, over: Record<string, unknown> = {}) => ({
+	type,
+	from: [],
+	to: null,
+	scope: null,
+	expression_delta: null,
+	style_id: null,
+	spelling_ref: null,
+	reason: 'r',
+	...over,
+});
+
+const answer = (layer: string, proposals: unknown[], corrected = 'Over Nell’s follow-up questions on budgets and timing.') => ({
+	explanation: 'The name Nell came out wrong.',
+	corrected_text: corrected,
+	issues: [{ layer, summary: 'The name Nell came out wrong.', proposals }],
+});
+
+async function find(ev: DictationEvidence, reply: unknown, feedback = FEEDBACK): Promise<FixResult> {
+	const snap = snapshot();
+	const outcome = await runFix({
+		evidence: ev,
+		feedback,
+		review: { snapshot: snap, active: [], history: [], revision: 'rev-1' },
+		provider: { apiKey: 'k', model: 'm' },
+		complete: async () => ({ ok: true, text: JSON.stringify(reply) }),
+	});
+	if (!outcome.ok) throw new Error(outcome.message);
+	return outcome.result;
+}
+
+const labels = (r: FixResult) => r.fixes.map((f) => fixLabel(f));
+
+describe('a word with a possessive is still the word speech-to-text wrote', () => {
+	test('the form matches its possessive, and only that', () => {
+		expect(hasWords(MISHEARD, 'Q7')).toBe(true);
+		expect(hasWords("Over Q7's notes", 'q7')).toBe(true);
+		expect(hasWords('Over Q7s notes', 'Q7')).toBe(false);
+		expect(hasWords('Over Q77 notes', 'Q7')).toBe(false);
+		expect(hasWords('Ask Cloud Code’s team', 'Cloud Code')).toBe(true);
+		expect(hasWords('Ask Cloud’s Code team', 'Cloud Code')).toBe(false);
+	});
+});
+
+describe('misheard by speech-to-text: add the word, and the spelling of what it heard', () => {
+	test('the model offers to add the word: the spelling is offered too', async () => {
+		const r = await find(evidence(MISHEARD, MISHEARD), answer('transcriber', [P('add_word', { from: ['Q7'], to: 'Nell', scope: 'everywhere' })]));
+		expect(labels(r)).toEqual(['Add “Nell” to your words (heard as “Q7”)', 'Always write “Nell” for “Q7”']);
+		expect(r.fixes.map((f) => f.key)).toEqual(['p0', 'p0s']);
+		expect(r.dropped).toEqual([]);
+	});
+
+	test('the model offers a spelling: adding the word is offered too', async () => {
+		const r = await find(evidence(MISHEARD, MISHEARD), answer('transcriber', [P('spelling', { from: ['Q7'], to: 'Nell', scope: 'everywhere' })]));
+		expect(labels(r)).toEqual(['Always write “Nell” for “Q7”', 'Add “Nell” to your words (heard as “Q7”)']);
+		expect(r.dropped).toEqual([]);
+	});
+
+	test('a word the speaker did not name gets only what the model offered', async () => {
+		const r = await find(evidence(MISHEARD, MISHEARD), answer('transcriber', [P('spelling', { from: ['Q7'], to: 'Nell', scope: 'app' })]), 'It got the name wrong.');
+		expect(labels(r)).toEqual(['Always write “Nell” for “Q7”']);
+	});
+
+	test('the name in what it should have said counts as named, possessive and all', async () => {
+		const snap = snapshot();
+		const outcome = await runFix({
+			evidence: evidence(MISHEARD, MISHEARD),
+			feedback: 'Wrong name.',
+			wanted: HEARD_RIGHT,
+			review: { snapshot: snap, active: [], history: [], revision: 'rev-1' },
+			provider: { apiKey: 'k', model: 'm' },
+			complete: async () => ({ ok: true, text: JSON.stringify(answer('transcriber', [P('add_word', { from: ['Q7'], to: 'Nell', scope: 'app' })])) }),
+		});
+		if (!outcome.ok) throw new Error(outcome.message);
+		expect(outcome.result.fixes.map((f) => f.key)).toEqual(['p0', 'p0s']);
+	});
+});
+
+describe('changed by the tidy-up: add the word, never a spelling of what only the tidy-up wrote', () => {
+	test('the model names the tidy-up and adds the word with no heard form', async () => {
+		const r = await find(evidence(HEARD_RIGHT, MISHEARD), answer('style-prompt', [P('add_word', { from: [], to: 'Nell', scope: 'everywhere' })]));
+		expect(labels(r)).toEqual(['Add “Nell” to your words']);
+		expect(r.dropped).toEqual([]);
+	});
+
+	test('the model calls it a mishearing: the word is still offered, the spelling is not, and the note says why', async () => {
+		const r = await find(evidence(HEARD_RIGHT, MISHEARD), answer('transcriber', [P('spelling', { from: ['Q7'], to: 'Nell', scope: 'everywhere' })]));
+		expect(labels(r)).toEqual(['Add “Nell” to your words']);
+		expect(r.fixes.some((f) => f.kind === 'spelling')).toBe(false);
+		expect(r.dropped.map((d) => d.reason)).toEqual([
+			'No spelling to save for “Q7”: the tidy-up changed that word, not the hearing. Adding “Nell” to your words helps the tidy-up keep it.',
+		]);
+	});
+
+	test('a word already in the lists for this app has nothing to add, and says so', async () => {
+		const snap = snapshot({ terms: [...FILLER.map((t, i) => term(t, 90 - i)), term('Nell', 40)] });
+		const ev = evidence(HEARD_RIGHT, MISHEARD);
+		const r = reviewProposals([{ type: 'add_word', from: [], to: 'Nell', scope: 'app', reason: 'r', issue: 0 }], {
+			evidence: ev,
+			snapshot: snap,
+			active: [],
+			history: [],
+			feedback: FEEDBACK,
+			layers: ['style-prompt'],
+		});
+		expect(r.fixes).toEqual([]);
+		expect(r.dropped[0]!.reason).toBe('“Nell” is already in your words, so there’s nothing to add.');
+	});
+});
+
+describe('truly nothing to change', () => {
+	test('a one-off wording choice saves nothing, and says why in one line', async () => {
+		const r = await find(
+			evidence('ok so send it over tonight', 'Okay, send it over tonight.'),
+			{
+				explanation: 'This was a one-off wording choice.',
+				corrected_text: 'OK, send it over tonight.',
+				issues: [{ layer: 'style-prompt', summary: 'It wrote Okay.', proposals: [P('none', { reason: 'A one-off wording choice, so nothing to save.' })] }],
+			},
+			'I wanted OK, not Okay, this time.',
+		);
+		expect(r.fixes).toEqual([]);
+		expect(r.dropped).toEqual([]);
+		expect(emptyNextTimeWhy(r)).toBe('A one-off wording choice, so nothing to save.');
+	});
+
+	test('the reason line follows what happened', () => {
+		const base = { explanation: 'e', correctedText: 'c', contract: 2 as const, fixes: [], proposals: [], reviewedAgainst: '' };
+		expect(emptyNextTimeWhy({ ...base, dropped: [{ reason: 'x' }], issues: [] })).toBe('A change was suggested but couldn’t be saved. The reason is below.');
+		expect(emptyNextTimeWhy({ ...base, dropped: [], issues: [{ layer: 'delivery-privacy', summary: 's', noFixReason: null }] })).toBe(
+			'Paste and privacy problems don’t change your words or styles.',
+		);
+		expect(emptyNextTimeWhy({ ...base, dropped: [], issues: [{ layer: 'style-prompt', summary: 's', noFixReason: null }] })).toBe(
+			'This fix is for this text only: nothing points to it happening again.',
+		);
+	});
+});
+
+describe('the added options stay right across saves', () => {
+	const ctx = (): ReviewContext => ({
+		evidence: evidence(MISHEARD, MISHEARD),
+		snapshot: snapshot(),
+		active: [],
+		history: [],
+		feedback: FEEDBACK,
+		layers: ['transcriber'],
+	});
+	const spelled = [{ type: 'spelling' as const, from: ['Q7'], to: 'Nell', scope: 'app' as const, reason: 'r', issue: 0 }];
+
+	test('with the spelling saved, adding the word is still offered; it sorts after its proposal', () => {
+		const r = reviewProposals(spelled, ctx(), new Set(['p0']));
+		expect(r.fixes.map((f) => f.key)).toEqual(['p0a']);
+		expect(['p1', 'p0a', 'p0', 'p0s'].sort((a, b) => fixOrder(a) - fixOrder(b))).toEqual(['p0', 'p0a', 'p0s', 'p1']);
+	});
+
+	test('a re-review keeps a saved card and offers the other again', () => {
+		const first = reviewProposals(spelled, ctx());
+		const record: FeedbackRecord = {
+			schema: 'voiceflow-feedback-draft',
+			version: 2,
+			id: 'fb-name',
+			device: 'dev1',
+			createdAt: '2026-11-30T00:00:00Z',
+			recordingId: 'rec-name',
+			rawText: MISHEARD,
+			feedback: FEEDBACK,
+			result: { contract: 2, explanation: 'e', correctedText: 'c', issues: [{ layer: 'transcriber', summary: 's', noFixReason: null }], fixes: first.fixes, dropped: [], proposals: spelled, reviewedAgainst: 'rev-1' },
+			applied: [{ key: 'p0a', opId: 'dev1-op1', appliedAt: '2026-11-30T00:00:01Z' }],
+		};
+		const c = ctx();
+		const again = refreshPending(record, c.evidence, { snapshot: c.snapshot, active: [], history: [], revision: 'rev-2' });
+		expect(again.result!.fixes.map((f) => f.key)).toEqual(['p0', 'p0a']);
+	});
+
+	test('a word chosen with a spelling that rewrites it is refused', () => {
+		const ev = evidence('Over Q7’s notes and Nell’s too.', 'Over Q7’s notes and Nell’s too.');
+		const c: ReviewContext = { ...ctx(), evidence: ev };
+		const r = reviewProposals(
+			[
+				{ type: 'add_word', from: ['Q7'], to: 'Nell', scope: 'app', reason: 'r', issue: 0 },
+				{ type: 'spelling', from: ['Nell'], to: 'Nelle', scope: 'app', reason: 'r', issue: 0 },
+			],
+			c,
+		);
+		const word = r.fixes.find((f) => f.kind === 'word')!;
+		const spelling = r.fixes.find((f) => f.kind === 'spelling' && f.to === 'Nelle')!;
+		const checked = checkSelection(r.fixes, [{ key: spelling.key }, { key: word.key }], c);
+		expect(checked.ok).toBe(false);
+	});
+
+	test('the spelling still fires on the possessive, as the cards say', async () => {
+		const { applyCorrections } = await import('../profile/ops');
+		const op: CorrectionOp = { schema: 'voiceflow-op', version: 1, id: 'x', device: 'd', createdAt: '', type: 'correction', from: ['Q7'], to: 'Nell', scope: { apps: ['*'] } };
+		expect(applyCorrections(MISHEARD, [op]).text).toBe(HEARD_RIGHT);
+	});
+});

@@ -139,14 +139,14 @@ The comparison, exactly:
 | `spelling` | A saved spelling made it wrong | `disable_spelling`, `spelling` |
 | `expression` | Right content, wrong energy or formality | `style_adjust` with `expression_delta` set and `style_id` null |
 | `app-context` | Right for the style, wrong for this app | `style_adjust` |
-| `style-prompt` | The tidy-up's style itself | none yet (style rules come in a later version) |
+| `style-prompt` | The tidy-up's style itself | `add_word` for a name or term the tidy-up changed (from 0.9.24); style rules come in a later version |
 | `delivery-privacy` | Where or whether the text went | none |
 | `uncertain` | Not enough evidence | none |
 
 New fix types:
 
 - `heard_as`: `to` a listed word, `from` 1–5 forms speech-to-text wrote for it.
-- `add_word`: `to` a word, `from` 1–5 forms, `scope` `everywhere` or else `app`.
+- `add_word`: `to` a word, `from` 0–5 forms (0.9.24: none for a word the tidy-up changed or the speaker only typed), `scope` `everywhere` or else `app`.
 - `raise_priority`: `to` a listed word, `from` 1–5 forms.
 - `disable_spelling`: `spelling_ref` an `s` followed by 1–99.
 
@@ -166,11 +166,19 @@ Then, in order, each part on its own. A left-out proposal is recorded with a cod
 
 Before it is shown, each fix is checked against the stage texts:
 
-- A `transcriber` fix keeps only the `from` forms that occur in raw (whole words, as in Observations); none left: left out ("speech-to-text didn't write that").
-- When the wanted text is given, a fix whose `to` is not in it (whole words) is left out.
+- A `transcriber` fix keeps only the `from` forms that occur in raw (whole words, as in Observations; from 0.9.24 a word with a possessive `'s` in raw counts as the word, as a saved spelling fires there too). A spelling also keeps only forms a saved spelling would really replace in raw. A `style-prompt` word fix keeps the same raw forms as heard forms. None left: left out ("no spelling to save"), unless the word can be added (below).
+- When the wanted text is given, a fix whose `to` is not in it (whole words, a possessive counting) is left out.
 - `disable_spelling`: its ref must name an applied spelling that is still in force and is an edit; a spelling from a word-list file is left out with where to change it.
 - `spelling`: v1's rules. When it clashes only with a spelling the same answer turns off, it is offered tied to that one: it can be applied only with it (or after it).
 - Word fixes need word lists, never list or hear a very common word, never list a word a spelling in force rewrites, and at most one fix per word.
+
+### A word the speaker named (0.9.24)
+
+A word is *named* when it is in the speaker's feedback note or in the wanted text (whole words, a possessive counting) and is not a very common word. A name fix always has a lasting option:
+
+- **Adding the word with no heard form.** A `transcriber` or `style-prompt` word fix whose forms aren't in raw, or an `add_word` with `from` empty, becomes adding `to` with no heard form when `to` is named or occurs in raw (speech-to-text wrote it right). A word already listed for this app is left out ("already in your words"); one listed for other apps starts applying here. A `transcriber` proposal whose forms aren't in raw adds a note: "No spelling to save for “Q7”: the tidy-up changed that word, not the hearing." when the form is in the tidy-up's output and not raw (else "speech-to-text didn't write it"), followed by "Adding “Nell” to your words helps …" when the word is offered. A spelling is never made from a form speech-to-text didn't write.
+- **Both options for a misheard named word.** In a `transcriber` issue, a spelling of a named word also offers adding the word (heard as the spelling's forms), and an `add_word` or `heard_as` with heard forms also offers the spelling of those forms, each checked like the model's own and left out quietly when it fails or the answer already offers it. At most 2 such options per review; their keys are the proposal's with `a` (the word) or `s` (the spelling) added, and they sort right after it.
+- When the chosen fixes are checked together, a word whose spelling a chosen spelling rewrites is refused.
 
 ### The word ladder
 
@@ -191,4 +199,4 @@ Not part of the exchange, but what makes a later before/after check faithful: th
 
 ### Test vectors
 
-[`../vectors/feedback-v2.json`](../vectors/feedback-v2.json): `answers` (parsing, limits and drop codes), `observations` (stage texts and the observations computed), `ladder` (word lists, an asked step and the entry it becomes) and `evidence` (a proposal in a layer on a dictation, kept or not). VoiceLnq Desktop runs them in `src/lib/feedback/pack-vectors-v2.test.ts`.
+[`../vectors/feedback-v2.json`](../vectors/feedback-v2.json): `answers` (parsing, limits and drop codes), `observations` (stage texts and the observations computed), `ladder` (word lists, an asked step and the entry it becomes) and `evidence` (a proposal in a layer on a dictation, with the speaker's feedback when given: `kept` says whether the proposal itself is offered, `offers` every option offered, in order). VoiceLnq Desktop runs them in `src/lib/feedback/pack-vectors-v2.test.ts`.

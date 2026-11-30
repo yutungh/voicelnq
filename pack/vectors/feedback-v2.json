@@ -1787,7 +1787,7 @@
 	},
 	"evidence": [
 		{
-			"name": "a hearing fix whose form speech-to-text never wrote is left out",
+			"name": "a hearing fix whose form speech-to-text never wrote is left out; the word it wrote right is offered to add instead",
 			"dictation": {
 				"raw": "ask zibbo to file it",
 				"tidy": "Ask Zebbo to file it.",
@@ -1808,7 +1808,10 @@
 				"reason": "r"
 			},
 			"expect": {
-				"kept": false
+				"kept": false,
+				"offers": [
+					"add_word"
+				]
 			}
 		},
 		{
@@ -1953,6 +1956,145 @@
 			},
 			"expect": {
 				"kept": false
+			}
+		},
+		{
+			"name": "a possessive still counts as the form speech-to-text wrote; a named word also gets its spelling",
+			"dictation": {
+				"raw": "Over Zebbo's notes on the deck.",
+				"tidy": "Over Zebbo's notes on the deck.",
+				"delivered": "Over Zebbo's notes on the deck.",
+				"feedback": "Zebbo is Zibbo, it's a name.",
+				"app": "kite.exe"
+			},
+			"layer": "transcriber",
+			"proposal": {
+				"type": "add_word",
+				"from": [
+					"Zebbo"
+				],
+				"to": "Zibbo",
+				"scope": "everywhere",
+				"expression_delta": null,
+				"style_id": null,
+				"spelling_ref": null,
+				"reason": "r"
+			},
+			"expect": {
+				"kept": true,
+				"offers": [
+					"add_word",
+					"spelling"
+				]
+			}
+		},
+		{
+			"name": "a spelling for a named word also offers adding the word",
+			"dictation": {
+				"raw": "Over Zebbo's notes on the deck.",
+				"tidy": "Over Zebbo's notes on the deck.",
+				"delivered": "Over Zebbo's notes on the deck.",
+				"feedback": "Zebbo is Zibbo, it's a name.",
+				"app": "kite.exe"
+			},
+			"layer": "transcriber",
+			"proposal": {
+				"type": "spelling",
+				"from": [
+					"Zebbo"
+				],
+				"to": "Zibbo",
+				"scope": "everywhere",
+				"expression_delta": null,
+				"style_id": null,
+				"spelling_ref": null,
+				"reason": "r"
+			},
+			"expect": {
+				"kept": true,
+				"offers": [
+					"spelling",
+					"add_word"
+				]
+			}
+		},
+		{
+			"name": "a word the tidy-up changed is added with no heard form",
+			"dictation": {
+				"raw": "ask zibbo to file it",
+				"tidy": "Ask Zebbo to file it.",
+				"delivered": "Ask Zebbo to file it.",
+				"app": "kite.exe"
+			},
+			"layer": "style-prompt",
+			"proposal": {
+				"type": "add_word",
+				"from": [],
+				"to": "Zibbo",
+				"scope": "app",
+				"expression_delta": null,
+				"style_id": null,
+				"spelling_ref": null,
+				"reason": "r"
+			},
+			"expect": {
+				"kept": true,
+				"offers": [
+					"add_word"
+				]
+			}
+		},
+		{
+			"name": "a named word whose wrong form no stage wrote is offered to add, never as a spelling",
+			"dictation": {
+				"raw": "ask zebbo to file it",
+				"tidy": "Ask Zebbo to file it.",
+				"delivered": "Ask Zebbo to file it.",
+				"feedback": "It's Zibbo.",
+				"app": "kite.exe"
+			},
+			"layer": "transcriber",
+			"proposal": {
+				"type": "spelling",
+				"from": [
+					"Zubbo"
+				],
+				"to": "Zibbo",
+				"scope": "app",
+				"expression_delta": null,
+				"style_id": null,
+				"spelling_ref": null,
+				"reason": "r"
+			},
+			"expect": {
+				"kept": false,
+				"offers": [
+					"add_word"
+				]
+			}
+		},
+		{
+			"name": "a word added with no heard form needs the speaker or speech-to-text to have written it",
+			"dictation": {
+				"raw": "ask zebbo to file it",
+				"tidy": "Ask Zebbo to file it.",
+				"delivered": "Ask Zebbo to file it.",
+				"app": "kite.exe"
+			},
+			"layer": "transcriber",
+			"proposal": {
+				"type": "add_word",
+				"from": [],
+				"to": "Zibbo",
+				"scope": "app",
+				"expression_delta": null,
+				"style_id": null,
+				"spelling_ref": null,
+				"reason": "r"
+			},
+			"expect": {
+				"kept": false,
+				"offers": []
 			}
 		}
 	]

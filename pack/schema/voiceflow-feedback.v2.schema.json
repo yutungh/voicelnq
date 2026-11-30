@@ -22,7 +22,7 @@
 				"properties": {
 					"layer": {
 						"enum": ["transcriber", "spelling", "expression", "app-context", "style-prompt", "delivery-privacy", "uncertain"],
-						"description": "The stage that failed. transcriber: speech-to-text wrote a wrong word. spelling: a saved spelling made it wrong. expression: right content, wrong energy or formality. app-context: right for the style, wrong for this app. style-prompt: the tidy-up's style itself (no fixes yet). delivery-privacy: where or whether the text went (a note only). uncertain: not enough evidence (a note only)."
+						"description": "The stage that failed. transcriber: speech-to-text wrote a wrong word. spelling: a saved spelling made it wrong. expression: right content, wrong energy or formality. app-context: right for the style, wrong for this app. style-prompt: the tidy-up's style itself (only add_word, for a name or term the tidy-up changed). delivery-privacy: where or whether the text went (a note only). uncertain: not enough evidence (a note only)."
 					},
 					"summary": { "type": "string", "maxLength": 240, "description": "One plain line about this problem." },
 					"proposals": {
@@ -33,7 +33,7 @@
 							"required": ["type", "from", "to", "scope", "expression_delta", "style_id", "spelling_ref", "reason"],
 							"properties": {
 								"type": { "enum": ["spelling", "heard_as", "add_word", "raise_priority", "disable_spelling", "style_adjust", "none"] },
-								"from": { "type": "array", "items": { "type": "string" }, "description": "spelling, heard_as, add_word, raise_priority: 1 to 5 forms speech-to-text wrote." },
+								"from": { "type": "array", "items": { "type": "string" }, "description": "spelling, heard_as, raise_priority: 1 to 5 forms speech-to-text wrote. add_word: 0 to 5 (none for a word the tidy-up changed or the speaker only typed)." },
 								"to": { "type": ["string", "null"], "description": "spelling: how to write them. heard_as, add_word, raise_priority: the word." },
 								"scope": { "enum": ["app", "everywhere", null], "description": "spelling, add_word: the model's suggestion; the speaker chooses. Anything else counts as app." },
 								"expression_delta": { "type": ["integer", "null"], "minimum": -4, "maximum": 4, "description": "style_adjust: levels to move (negative: more reserved). 0 or null: leave the level." },

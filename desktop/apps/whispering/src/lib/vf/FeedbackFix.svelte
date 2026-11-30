@@ -12,7 +12,7 @@
 		COPIED,
 		COPY_LABEL,
 		EMPTY_NEXT_TIME,
-		EMPTY_NEXT_TIME_WHY,
+		emptyNextTimeWhy,
 		NOW_LINK,
 		RESULT_HEADING,
 		SECTION_NEXT,
@@ -448,7 +448,7 @@
 			{#if next.kind === 'none'}
 				<div class="empty" data-empty="next-time">
 					<Icon name="info" class="i sm" />
-					<span><b>{EMPTY_NEXT_TIME}</b> <span class="sub">{EMPTY_NEXT_TIME_WHY}</span></span>
+					<span><b>{EMPTY_NEXT_TIME}</b> <span class="sub">{emptyNextTimeWhy(result)}</span></span>
 				</div>
 			{:else}
 				{#if next.kind === 'pending'}<p class="sub small hint">{SELECT_HINT}</p>{/if}

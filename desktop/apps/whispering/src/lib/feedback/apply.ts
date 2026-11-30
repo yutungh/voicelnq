@@ -20,7 +20,7 @@ import type { ProfileSnapshot } from '../profile/types';
 import { issuesOf } from './engine';
 import type { DictationEvidence } from './evidence';
 import type { AppliedFix, FeedbackRecord } from './log';
-import { checkSelection, reviewProposals, type ReviewContext, type Selection, type WordChoice } from './validate';
+import { checkSelection, fixOrder, reviewProposals, type ReviewContext, type Selection, type WordChoice } from './validate';
 
 type Saved = Promise<{ ok: true; op: { id: string; createdAt: string } } | { ok: false; message: string }>;
 
@@ -59,6 +59,8 @@ export function contextFor(
 		...review,
 		evidence,
 		wanted: record.wanted ?? null,
+		// 0.9.24: a word named in the feedback note gets a lasting option.
+		feedback: record.feedback,
 		...(record.result?.contract === 2 ? { layers: issuesOf(record.result).map((i) => i.layer) } : {}),
 	};
 }
@@ -78,9 +80,9 @@ export function refreshPending(record: FeedbackRecord, evidence: DictationEviden
 	if (!result) return record;
 	const live = new Set((record.applied ?? []).filter((x) => !x.undoneAt).map((x) => x.key));
 	const again = reviewProposals(result.proposals ?? [], contextFor(record, evidence, review), live);
-	const order = (key: string) => Number(key.slice(1));
+	// 0.9.24: an option added beside a proposal (`p0a`, `p0s`) sorts after it.
 	const fixes = [...result.fixes.filter((f) => live.has(f.key)), ...again.fixes].sort(
-		(a, b) => order(a.key) - order(b.key),
+		(a, b) => fixOrder(a.key) - fixOrder(b.key),
 	);
 	return { ...record, result: { ...result, fixes, dropped: again.dropped, reviewedAgainst: review.revision } };
 }
