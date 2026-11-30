@@ -396,7 +396,8 @@ describe('review findings (Codex, 0.9.16)', () => {
 			}),
 		});
 		if (!outcome.ok) throw new Error(outcome.message);
-		expect(outcome.result.fixes).toHaveLength(1);
+		// 0.9.24: the word he typed also gets the spelling of what was heard.
+		expect(outcome.result.fixes.map((f) => f.key)).toEqual(['p0', 'p0s']);
 		expect(outcome.result.correctedText).toBe(wanted);
 	});
 

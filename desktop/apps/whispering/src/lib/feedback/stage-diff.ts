@@ -298,14 +298,24 @@ export function observe(texts: StageTexts): Observations {
 	return { observations: out, truncated };
 }
 
-/** Whether a form occurs in a text as whole words (case and spacing ignored). */
+/**
+ * Whether a form occurs in a text as whole words (case and spacing ignored).
+ * 0.9.24: a possessive on the text's last matching word still counts ("Zebbo"
+ * is in "Zebbo's notes"), as a saved spelling fires there too
+ * (`applyCorrections` treats the apostrophe as a word boundary).
+ */
 export function hasWords(text: string | null | undefined, form: string): boolean {
 	if (!text) return false;
 	const f = words(form).map((t) => t.key);
 	if (f.length === 0) return false;
 	const t = words(text).map((x) => x.key);
+	const last = f.length - 1;
 	outer: for (let i = 0; i + f.length <= t.length; i++) {
-		for (let k = 0; k < f.length; k++) if (t[i + k] !== f[k]) continue outer;
+		for (let k = 0; k < f.length; k++) {
+			const w = t[i + k];
+			if (w === f[k] || (k === last && w === `${f[k]}'s`)) continue;
+			continue outer;
+		}
 		return true;
 	}
 	return false;

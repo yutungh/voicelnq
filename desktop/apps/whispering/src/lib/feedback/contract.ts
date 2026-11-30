@@ -86,7 +86,10 @@ export type StyleProposal = {
 
 /** v2: a form speech-to-text wrote for a word already in the lists (a hint, never a rewrite). */
 export type HeardAsProposal = { type: 'heard_as'; from: string[]; to: string; reason: string };
-/** v2: a word for the lists (the tidy-up's list, and the transcriber's when it ranks high enough). */
+/**
+ * v2: a word for the lists (the tidy-up's list, and the transcriber's when it
+ * ranks high enough). 0.9.24: `from` may be empty.
+ */
 export type AddWordProposal = {
 	type: 'add_word';
 	from: string[];
@@ -310,13 +313,17 @@ export const PROPOSAL_TYPES_V2 = [
 	'none',
 ] as const;
 
-/** Which fixes each layer may carry. Style rules (`style-prompt`) arrive in a later version. */
+/**
+ * Which fixes each layer may carry. Style rules (`style-prompt`) arrive in a
+ * later version; 0.9.24: a name or term the tidy-up changed may be added to
+ * the words (`add_word`), which the tidy-up is told about.
+ */
 export const LAYER_FIXES: Record<Layer, readonly string[]> = {
 	transcriber: ['spelling', 'heard_as', 'add_word', 'raise_priority'],
 	spelling: ['disable_spelling', 'spelling'],
 	expression: ['style_adjust'],
 	'app-context': ['style_adjust'],
-	'style-prompt': [],
+	'style-prompt': ['add_word'],
 	'delivery-privacy': [],
 	uncertain: [],
 };
@@ -432,7 +439,8 @@ function parseProposalV2(item: unknown): ModelProposal | 'none' | null {
 			return { type: p.type, from, to, reason };
 		}
 		case 'add_word': {
-			const from = forms(p.from, 1);
+			// 0.9.24: no heard form is allowed (a name the tidy-up changed, or one only typed).
+			const from = forms(p.from, 0);
 			const to = word(p.to);
 			if (!from || !to) return null;
 			return { type: 'add_word', from, to, scope: p.scope === 'everywhere' ? 'everywhere' : 'app', reason };

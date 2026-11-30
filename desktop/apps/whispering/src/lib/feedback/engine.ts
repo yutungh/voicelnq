@@ -140,6 +140,7 @@ export async function runFix({
 		...review,
 		evidence,
 		wanted: wantedFull,
+		feedback,
 		layers: issues.map((i) => i.layer),
 	});
 	for (const code of parsed.value.dropped) dropped.push({ reason: DROP_REASONS[code] });

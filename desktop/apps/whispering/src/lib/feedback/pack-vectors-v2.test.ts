@@ -38,12 +38,18 @@ const vectors = JSON.parse(readFileSync(join(PACK, 'vectors/feedback-v2.json'), 
 			tidy?: string;
 			delivered: string;
 			wanted?: string;
+			/** 0.9.24: the speaker's feedback note. */
+			feedback?: string;
 			app: string;
 			spellings?: Array<{ id: string; heard: string; written: string; layer: string }>;
 		};
 		layer: string;
 		proposal: unknown;
-		expect: { kept: boolean };
+		/**
+		 * `kept`: the proposal itself is offered. 0.9.24, `offers`: every
+		 * option offered, in order (`spelling`, or a word fix's step).
+		 */
+		expect: { kept: boolean; offers?: string[] };
 	}>;
 };
 const schema = JSON.parse(readFileSync(join(PACK, 'schema/voiceflow-feedback.v2.schema.json'), 'utf8'));
@@ -153,9 +159,16 @@ describe('stage evidence (pack/vectors/feedback-v2.json)', () => {
 				active,
 				history: [],
 				wanted: d.wanted ?? null,
+				feedback: d.feedback ?? null,
 				layers: parsed.value.issues.map((i) => i.layer),
 			});
-			expect(r.fixes.length === 1).toBe(v.expect.kept);
+			const proposed = (v.proposal as { type: string }).type;
+			const own = r.fixes.find((f) => f.key === 'p0');
+			const kindOf: Record<string, string> = { spelling: 'spelling', disable_spelling: 'unspell', style_adjust: 'style' };
+			const same = !!own && own.kind === (kindOf[proposed] ?? 'word');
+			expect(same).toBe(v.expect.kept);
+			if (v.expect.offers)
+				expect(r.fixes.map((f): string => (f.kind === 'word' ? f.step : f.kind))).toEqual(v.expect.offers);
 		});
 	}
 });

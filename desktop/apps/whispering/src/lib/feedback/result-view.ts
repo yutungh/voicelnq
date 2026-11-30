@@ -11,6 +11,7 @@
  *
  * Pure: FeedbackFix.svelte renders these strings and the tests check them.
  */
+import { issuesOf, type FixResult } from './engine';
 import type { AppliedFix, FeedbackRecord } from './log';
 import type { ReviewedFix, SpellingFix, WordFix } from './validate';
 
@@ -91,7 +92,25 @@ export function nextTimeLink(state: NextTimeState): string {
 }
 
 export const EMPTY_NEXT_TIME = 'Nothing to change for next time.';
-export const EMPTY_NEXT_TIME_WHY = 'No lasting change was suggested for this feedback, so nothing is saved.';
+/** The fallback reason (a result that gives no other). */
+export const EMPTY_NEXT_TIME_WHY = 'This fix is for this text only: nothing points to it happening again.';
+
+/**
+ * 0.9.24: why section 2 is empty, in one plain line: a change that was left
+ * out says so (its reason is listed below), else the model's own reason, else
+ * what the kind of problem means.
+ */
+export function emptyNextTimeWhy(result: Pick<FixResult, 'dropped' | 'issues' | 'noFixReason' | 'diagnosis' | 'explanation'>): string {
+	if (result.dropped.length > 0) return 'A change was suggested but couldn’t be saved. The reason is below.';
+	const issues = issuesOf(result as FixResult);
+	const reason = issues.find((i) => i.noFixReason)?.noFixReason;
+	if (reason) return reason;
+	if (issues.length > 0 && issues.every((i) => i.layer === 'delivery-privacy'))
+		return 'Paste and privacy problems don’t change your words or styles.';
+	if (issues.length > 0 && issues.every((i) => i.layer === 'uncertain'))
+		return 'It isn’t clear what went wrong, so nothing lasting is suggested.';
+	return EMPTY_NEXT_TIME_WHY;
+}
 export const ALL_SAVED = 'All suggested changes are saved for next time.';
 
 const q = (s: string) => `“${s}”`;

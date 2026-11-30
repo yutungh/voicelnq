@@ -28,14 +28,14 @@ import {
 	validRuleId,
 	type CorrectionOp,
 } from '../profile/ops';
-import type { ProfileSnapshot } from '$lib/profile/types';
+import type { ProfileSnapshot, ProfileTerm } from '$lib/profile/types';
 import { builtInTitle, isDeviceStyleRef, styleRefOf } from '../profile/style-refs';
 import type { Layer, ModelProposal } from './contract';
 import { availableStyles, type DeviceStyleRef } from './prompt';
 import { spellingRefs, type DictationEvidence } from './evidence';
 import { hasWords } from './stage-diff';
 import { buildPrompt } from '../profile/prompt';
-import { ladderStep, placeOf, withWord, type LadderStep, type WordStep } from './word-ladder';
+import { coversApp, effectOf, findWord, ladderStep, placeOf, withWord, type LadderStep, type WordStep } from './word-ladder';
 
 export const EXPRESSION_NAMES = ['Reserved', 'Subtle', 'Natural', 'Lively', 'Expressive'] as const;
 const DEFAULT_LEVEL = 2;
@@ -152,6 +152,11 @@ export type ReviewContext = {
 	history: readonly HistoryText[];
 	/** v2: what the person said it should have said (their words, the truth). */
 	wanted?: string | null;
+	/**
+	 * 0.9.24: the person's feedback note. A word they name in it ("it's
+	 * Nell, her name") always gets a lasting option: adding it to their words.
+	 */
+	feedback?: string | null;
 	/** v2: the layer of each issue in the answer, by index. */
 	layers?: readonly Layer[];
 };
@@ -451,6 +456,11 @@ function reviewWord(
 	key: string,
 	issue: number,
 	appId: string | null,
+	/**
+	 * 0.9.24: the word may be added with no heard form: the person named it,
+	 * or speech-to-text wrote it right (the tidy-up changed it).
+	 */
+	bare = false,
 ): WordFix | Dropped {
 	const snapshot = ctx.snapshot;
 	if (!snapshot) return { reason: `A word fix for ${q(p.to)} needs word lists, so it was left out.`, issue };
@@ -462,7 +472,32 @@ function reviewWord(
 		return { reason: `A saved spelling changes ${q(to)} to ${q(rewritten.to)}, so the word can’t be listed as it is.`, issue };
 	const other = from.filter((f) => !sameForm(f, to));
 	const heard = other.filter((f) => !isCommon(f));
-	if (heard.length === 0 && p.type !== 'raise_priority')
+	if (heard.length === 0 && bare && p.type !== 'raise_priority') {
+		// Adding the word is the fix; one already listed for this app has nothing
+		// to add (one listed for other apps starts applying in this one).
+		const listed = findWord(snapshot, to);
+		if (listed && (coversApp(listed, appId) || !appId))
+			return { reason: `${q(listed.text)} is already in your words, so there’s nothing to add.`, issue };
+		if (listed && appId) {
+			// The listed entry, now in this app too: nothing else changes (no priority raised).
+			const term: ProfileTerm = { ...listed, heardAs: [...listed.heardAs], apps: [...listed.apps, appId] };
+			const choice: WordChoice = { ok: true, step: 'add_word', term, replaces: listed, added: [], priority: null, widened: true, effect: effectOf(snapshot, appId, term) };
+			return {
+				kind: 'word',
+				key,
+				issue,
+				reason: p.reason,
+				step: 'add_word',
+				adjusted: `${q(listed.text)} is in your words for other apps, so this adds it for ${ctx.evidence.appName ?? 'this app'} too.`,
+				word: listed.text,
+				appId,
+				appName: ctx.evidence.appName ?? null,
+				defaultScope: 'app',
+				choices: { app: choice },
+			};
+		}
+		p = { type: 'add_word', from: [], to, scope: p.type === 'add_word' ? p.scope : 'app', reason: p.reason };
+	} else if (heard.length === 0 && p.type !== 'raise_priority')
 		return {
 			reason: `A word fix for ${q(to)} was left out: ${
 				other.length === 0 ? 'speech-to-text already wrote it that way' : 'the heard form is too common a word'
@@ -563,18 +598,110 @@ export function reviewProposals(
 	const offTargets = new Set([...unspells.values()].map((u) => u.target));
 	const activeWithout = ctx.active.filter((c) => !offTargets.has(c.id));
 
+	/** A spelling, checked; null when it was offered, else why not. */
+	const offerSpelling = (from: string[], to: string, reason: string, key: string, issue: number): Dropped | null => {
+		if (fixes.some((f) => f.kind === 'spelling' && f.from.some((g) => from.some((h) => sameForm(g, h)))))
+			return { reason: 'Two suggestions changed the same word, so only the first is offered.', issue };
+		const appOk = !!appId;
+		const checkCtx = { active: ctx.active, history: ctx.history, snapshot: ctx.snapshot, subjectId };
+		let appCheck = appOk ? checkSpelling({ from, to }, [appId], checkCtx) : null;
+		let everywhere = checkSpelling({ from, to }, [EVERY_APP], checkCtx);
+		let requires: string[] | undefined;
+		// It may replace a spelling this review turns off: then it needs that one ticked too.
+		if (!(appCheck?.ok || everywhere.ok) && offTargets.size > 0) {
+			const without = { ...checkCtx, active: activeWithout };
+			const a2 = appOk ? checkSpelling({ from, to }, [appId], without) : null;
+			const e2 = checkSpelling({ from, to }, [EVERY_APP], without);
+			if (a2?.ok || e2.ok) {
+				appCheck = a2;
+				everywhere = e2;
+				const clashes = (u: UnspellFix) => {
+					const c = ctx.active.find((x) => x.id === u.target);
+					return (
+						!!c &&
+						(c.from.some((g) => sameForm(g, to) || from.some((h) => sameForm(g, h))) ||
+							from.some((h) => sameForm(h, c.to)))
+					);
+				};
+				const all = [...unspells.values()];
+				requires = (all.some(clashes) ? all.filter(clashes) : all).map((u) => u.key);
+			}
+		}
+		if (!(appCheck?.ok || everywhere.ok))
+			return {
+				reason: `A spelling for “${from[0]}” was left out: ${
+					(appCheck && !appCheck.ok ? appCheck.message : !everywhere.ok ? everywhere.message : '') ||
+					'it can’t be saved.'
+				}`,
+				issue,
+			};
+		fixes.push({
+			kind: 'spelling',
+			key,
+			issue,
+			...(requires ? { requires } : {}),
+			from,
+			to,
+			reason,
+			appId: appOk ? appId : null,
+			appName: ctx.evidence.appName ?? null,
+			// Personal and app-scoped by default; "every app" only when it is
+			// the only scope that works or the person picks it.
+			defaultScope: appCheck?.ok ? 'app' : 'everywhere',
+			checks: { app: appCheck, everywhere },
+		});
+		return null;
+	};
+
 	const words = new Set<string>();
+	const wordKey = (w: string) => w.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+	/** A word fix, checked; null when it was offered, else why not. */
+	const offerWord = (
+		p: Extract<ModelProposal, { type: 'heard_as' | 'add_word' | 'raise_priority' }>,
+		from: string[],
+		key: string,
+		issue: number,
+		bare = false,
+	): Dropped | null => {
+		const k = wordKey(p.to);
+		if (words.has(k)) return { reason: `Two suggestions changed ${q(p.to)}, so only the first is offered.`, issue };
+		const reviewed = reviewWord(p, from, ctx, key, issue, appId, bare);
+		if (!('kind' in reviewed)) return reviewed;
+		words.add(k);
+		fixes.push(reviewed);
+		return null;
+	};
+
+	// 0.9.24: a word the person named in their feedback (or in what it should
+	// have said) always gets a lasting option.
+	const named = (w: string) => !isCommon(w) && (hasWords(ctx.feedback, w) || hasWords(wanted, w));
+	/** "There's no spelling to fix", naming the tidy-up only when the texts show it wrote the word. */
+	const noSpelling = (form: string, to: string, adding: boolean) => {
+		const tidy = ctx.evidence.tidyOutput;
+		const tidyMade = !!ctx.evidence.rawText?.trim() && typeof tidy === 'string' && hasWords(tidy, form) && !hasWords(raw, form);
+		return `No spelling to save for ${q(form)}: ${
+			tidyMade ? 'the tidy-up wrote that word, not speech-to-text' : 'speech-to-text didn’t write it'
+		}.${adding ? ` Adding ${q(to)} to your words helps ${tidyMade ? 'the tidy-up keep it' : 'it come out right'}.` : ''}`;
+	};
+	/** Proposals whose named word may get the other option too (after all of the model's own are reviewed). */
+	const later: { p: Extract<ModelProposal, { type: 'spelling' | 'add_word' | 'heard_as' }>; key: string; from: string[]; issue: number }[] = [];
+	/** Forms of spellings already saved from this review. */
+	const savedForms: string[] = [];
+	/** Whether a saved spelling of this form would fire on this text (the runtime matcher). */
+	const fires = (text: string, form: string) =>
+		applyCorrections(text, [pseudo([form], `\u0000${form}`, [EVERY_APP])]).changes.length > 0;
+
 	proposals.forEach((p, i) => {
 		const key = `p${i}`;
-		if (skip.has(key)) return;
 		const issue = p.issue ?? 0;
 		const layer = layerOf(p);
 		if (p.type === 'disable_spelling') {
-			const u = unspells.get(key);
+			const u = skip.has(key) ? undefined : unspells.get(key);
 			if (u) fixes.push(u);
 			return;
 		}
 		if (p.type === 'style_adjust') {
+			if (skip.has(key)) return;
 			const reviewed = reviewStyle(p, ctx, key);
 			if ('kind' in reviewed) {
 				if (fixes.some((f) => f.kind === 'style'))
@@ -583,14 +710,23 @@ export function reviewProposals(
 			} else dropped.push({ ...reviewed, issue });
 			return;
 		}
-		// A hearing problem names what speech-to-text wrote.
-		const heardOnly = layer === 'transcriber';
-		const from = heardOnly ? p.from.filter((f) => hasWords(raw, f)) : groundedForms(p.from, ctx.evidence);
-		if (from.length === 0) {
+		// A hearing problem names what speech-to-text wrote; so does a word
+		// added because the tidy-up changed it (its heard forms).
+		const staged = layer === 'transcriber' || layer === 'style-prompt';
+		let from = staged ? p.from.filter((f) => hasWords(raw, f)) : groundedForms(p.from, ctx.evidence);
+		// A spelling must also be one the saved spelling would really fire on.
+		if (staged && p.type === 'spelling') from = from.filter((f) => fires(raw, f));
+		// 0.9.24: a word may be added with no heard form when the person named
+		// it or speech-to-text wrote it as it should be.
+		const bare = staged && (named(p.to) || hasWords(raw, p.to));
+		if (from.length === 0 && !bare) {
 			dropped.push({
-				reason: heardOnly
-					? `A fix for ${q(p.from[0] ?? '')} was left out: speech-to-text didn’t write that, so it isn’t a hearing problem.`
-					: `A spelling for ${q(p.from[0] ?? '')} was left out: that word isn’t in this dictation.`,
+				reason:
+					p.from.length === 0
+						? `A word fix for ${q(p.to)} was left out: it isn’t in your feedback or in what speech-to-text wrote.`
+						: staged
+							? noSpelling(p.from[0] ?? '', p.to, false)
+							: `A spelling for ${q(p.from[0] ?? '')} was left out: that word isn’t in this dictation.`,
 				issue,
 			});
 			return;
@@ -611,75 +747,79 @@ export function reviewProposals(
 				return;
 			}
 		}
-		if (p.type !== 'spelling') {
-			const k = p.to.trim().toLocaleLowerCase();
-			if (words.has(k)) {
-				dropped.push({ reason: `Two suggestions changed ${q(p.to)}, so only the first is offered.`, issue });
-				return;
-			}
-			const reviewed = reviewWord(p, from, ctx, key, issue, appId);
-			if ('kind' in reviewed) {
-				words.add(k);
-				fixes.push(reviewed);
-			} else dropped.push(reviewed);
-			return;
-		}
-		if (fixes.some((f) => f.kind === 'spelling' && f.from.some((g) => from.some((h) => sameForm(g, h))))) {
-			dropped.push({ reason: 'Two suggestions changed the same word, so only the first is offered.', issue });
-			return;
-		}
-		const appOk = !!appId;
-		const checkCtx = { active: ctx.active, history: ctx.history, snapshot: ctx.snapshot, subjectId };
-		let appCheck = appOk ? checkSpelling({ from, to: p.to }, [appId], checkCtx) : null;
-		let everywhere = checkSpelling({ from, to: p.to }, [EVERY_APP], checkCtx);
-		let requires: string[] | undefined;
-		// It may replace a spelling this review turns off: then it needs that one ticked too.
-		if (!(appCheck?.ok || everywhere.ok) && offTargets.size > 0) {
-			const without = { ...checkCtx, active: activeWithout };
-			const a2 = appOk ? checkSpelling({ from, to: p.to }, [appId], without) : null;
-			const e2 = checkSpelling({ from, to: p.to }, [EVERY_APP], without);
-			if (a2?.ok || e2.ok) {
-				appCheck = a2;
-				everywhere = e2;
-				const clashes = (u: UnspellFix) => {
-					const c = ctx.active.find((x) => x.id === u.target);
-					return (
-						!!c &&
-						(c.from.some((g) => sameForm(g, p.to) || from.some((h) => sameForm(g, h))) ||
-							from.some((h) => sameForm(h, c.to)))
-					);
-				};
-				const all = [...unspells.values()];
-				requires = (all.some(clashes) ? all.filter(clashes) : all).map((u) => u.key);
-			}
-		}
-		if (!(appCheck?.ok || everywhere.ok)) {
-			dropped.push({
-				reason: `A spelling for “${from[0]}” was left out: ${
-					(appCheck && !appCheck.ok ? appCheck.message : !everywhere.ok ? everywhere.message : '') ||
-					'it can’t be saved.'
-				}`,
+		if (from.length === 0) {
+			// Nothing speech-to-text wrote to correct: adding the word is the fix.
+			if (skip.has(key)) return;
+			const added = offerWord(
+				{ type: 'add_word', from: [], to: p.to, scope: p.type === 'add_word' || p.type === 'spelling' ? p.scope : 'app', reason: p.reason },
+				[],
+				key,
 				issue,
-			});
+				true,
+			);
+			if (p.from.length > 0) dropped.push({ reason: noSpelling(p.from[0] ?? '', p.to, !added), issue });
+			if (added) dropped.push(added);
 			return;
 		}
-		fixes.push({
-			kind: 'spelling',
-			key,
-			issue,
-			...(requires ? { requires } : {}),
-			from,
-			to: p.to,
-			reason: p.reason,
-			appId: appOk ? appId : null,
-			appName: ctx.evidence.appName ?? null,
-			// Personal and app-scoped by default; "every app" only when it is
-			// the only scope that works or the person picks it.
-			defaultScope: appCheck?.ok ? 'app' : 'everywhere',
-			checks: { app: appCheck, everywhere },
-		});
+		if (!skip.has(key)) {
+			const out = p.type === 'spelling' ? offerSpelling(from, p.to, p.reason, key, issue) : offerWord(p, from, key, issue, bare);
+			if (out) dropped.push(out);
+		} else if (p.type === 'spelling') savedForms.push(...from);
+		else words.add(wordKey(p.to));
+		if (layer === 'transcriber' && named(p.to) && p.type !== 'raise_priority') later.push({ p, key, from, issue });
 	});
+
+	// 0.9.24: a misheard word the person named gets both lasting options: the
+	// spelling of what speech-to-text wrote, and the word in their words. One
+	// is added only when the review doesn't already offer (or hasn't saved) it.
+	let companions = 0;
+	const spelled = (h: string) =>
+		savedForms.some((m) => sameForm(m, h)) || fixes.some((f) => f.kind === 'spelling' && f.from.some((g) => sameForm(g, h)));
+	for (const { p, key, from, issue } of later) {
+		if (companions >= MAX_COMPANIONS) break;
+		if (p.type === 'spelling') {
+			const k = `${key}a`;
+			if (words.has(wordKey(p.to))) continue;
+			if (skip.has(k)) {
+				companions += 1;
+				words.add(wordKey(p.to));
+				continue;
+			}
+			const out = offerWord(
+				{ type: 'add_word', from, to: p.to, scope: p.scope, reason: `Adds ${q(p.to)} to your words too, so it comes out right in other sentences.` },
+				from,
+				k,
+				issue,
+				true,
+			);
+			if (!out) companions += 1;
+		} else {
+			const k = `${key}s`;
+			const heard = from.filter((f) => !sameForm(f, p.to) && !isCommon(f) && fires(raw, f));
+			if (heard.length === 0 || heard.some(spelled)) continue;
+			if (skip.has(k)) {
+				companions += 1;
+				continue;
+			}
+			const out = offerSpelling(heard, p.to, `Also always writes ${q(p.to)} when speech-to-text writes ${heard.map(q).join(' or ')}.`, k, issue);
+			if (!out) companions += 1;
+		}
+	}
+	fixes.sort((a, b) => fixOrder(a.key) - fixOrder(b.key));
 	return { fixes, dropped };
+}
+
+/** Options added for a word the person named (0.9.24), at most, per review. */
+export const MAX_COMPANIONS = 2;
+
+/**
+ * A fix's place in the result: its proposal's order, then (0.9.24) the
+ * option added beside it (`p3a`: the word added, `p3s`: the spelling).
+ */
+export function fixOrder(key: string): number {
+	const m = /^p(\d+)([as]?)$/.exec(key);
+	if (!m) return Number.MAX_SAFE_INTEGER;
+	return Number(m[1]) * 3 + (m[2] === 'a' ? 1 : m[2] === 's' ? 2 : 0);
 }
 
 export type Selection = { key: string; scope?: 'app' | 'everywhere' };
@@ -766,6 +906,17 @@ export function checkSelection(
 		const choice = fix?.choices[sel.scope ?? fix.defaultScope];
 		return fix && choice ? [{ fix, choice }] : [];
 	});
+	// 0.9.24: a word added with a spelling chosen beside it that rewrites it
+	// would never reach the text as written.
+	for (const { fix, choice } of wordPicks) {
+		const rewrites = chosen.find((c) => c.from.some((f) => sameForm(f, choice.term.text)) && c.to !== choice.term.text);
+		if (rewrites)
+			return {
+				ok: false,
+				key: fix.key,
+				message: `A spelling you chose changes ${q(fix.word)} to ${q(rewrites.to)}, so the word can’t be added as it is. Choose one of them.`,
+			};
+	}
 	if (wordPicks.length > 1 && ctx.snapshot) {
 		let lists: Pick<ProfileSnapshot, 'terms' | 'defaults'> = ctx.snapshot;
 		for (const { choice } of wordPicks) lists = withWord(lists, choice.term);
