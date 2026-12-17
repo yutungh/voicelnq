@@ -44,6 +44,21 @@ final class UpdateEvidence {
     int mixedDictations;
     int driftRetries;
     final TreeMap<String, Integer> fallbacks = new TreeMap<>();
+    /**
+     * How quickly the microphone starts after a finger touches Dictate (cloud dictations):
+     * totals only, never when one was made or what was said. The delays fall into fixed
+     * buckets, each up to its {@link #CAPTURE_BUCKETS_MS}, the last for everything slower.
+     */
+    static final int[] CAPTURE_BUCKETS_MS = {50, 100, 150, 200, 300, 500, 1000};
+    final int[] captureDelays = new int[CAPTURE_BUCKETS_MS.length + 1];
+    /** Starts that finished only after the finger had left: the ones that can lose a word. */
+    int captureAfterRelease;
+    int captureWorstMs;
+    /** Starts that were the first since the keyboard service started. */
+    int captureFirstStarts;
+    /** The microphone could not be started, and presses called off before they were a tap. */
+    int captureFailures;
+    int captureCancels;
 
     private UpdateEvidence() {
     }
@@ -112,6 +127,62 @@ final class UpdateEvidence {
         }
     }
 
+    void recordCaptureStart(long delayMs, boolean afterRelease, boolean first) {
+        int bucket = 0;
+        while (bucket < CAPTURE_BUCKETS_MS.length && delayMs > CAPTURE_BUCKETS_MS[bucket]) {
+            bucket++;
+        }
+        captureDelays[bucket]++;
+        captureWorstMs = (int) Math.max(captureWorstMs, Math.min(delayMs, Integer.MAX_VALUE));
+        if (afterRelease) {
+            captureAfterRelease++;
+        }
+        if (first) {
+            captureFirstStarts++;
+        }
+    }
+
+    void recordCaptureFailure() {
+        captureFailures++;
+    }
+
+    void recordCaptureCancel() {
+        captureCancels++;
+    }
+
+    int captureCount() {
+        int total = 0;
+        for (int n : captureDelays) {
+            total += n;
+        }
+        return total;
+    }
+
+    /** The {@code capture} block, the same in this phone's file and in its status; null before any press. */
+    JSONObject captureJson() throws JSONException {
+        if (captureCount() + captureFailures + captureCancels == 0) {
+            return null;
+        }
+        JSONObject delays = new JSONObject();
+        for (int i = 0; i < captureDelays.length; i++) {
+            delays.put(captureBucket(i), captureDelays[i]);
+        }
+        return new JSONObject()
+                .put("count", captureCount())
+                .put("startDelayMs", delays)
+                .put("afterRelease", captureAfterRelease)
+                .put("worstMs", captureWorstMs)
+                .put("firstStarts", captureFirstStarts)
+                .put("failures", captureFailures)
+                .put("cancels", captureCancels);
+    }
+
+    /** "le50" to "le1000", then "over1000". */
+    private static String captureBucket(int index) {
+        int last = CAPTURE_BUCKETS_MS.length - 1;
+        return index > last ? "over" + CAPTURE_BUCKETS_MS[last] : "le" + CAPTURE_BUCKETS_MS[index];
+    }
+
     int fallbackCount() {
         int total = 0;
         for (int n : fallbacks.values()) {
@@ -151,6 +222,8 @@ final class UpdateEvidence {
                 .put("lastInstallAttemptAt", lastInstallAttemptAt)
                 .put("pendingSessionId", pendingSessionId)
                 .put("playProtectHolds", playProtectHolds)
+                // A null value puts no key at all.
+                .putOpt("capture", captureJson())
                 .put("cleanup", new JSONObject()
                         .put("mixed", mixedDictations)
                         .put("retries", driftRetries)
@@ -194,6 +267,18 @@ final class UpdateEvidence {
                     }
                 }
             }
+        }
+        JSONObject capture = json.optJSONObject("capture");
+        if (capture != null) {
+            JSONObject delays = capture.optJSONObject("startDelayMs");
+            for (int i = 0; delays != null && i < e.captureDelays.length; i++) {
+                e.captureDelays[i] = nonNegative(delays.optInt(captureBucket(i), 0));
+            }
+            e.captureAfterRelease = nonNegative(capture.optInt("afterRelease", 0));
+            e.captureWorstMs = nonNegative(capture.optInt("worstMs", 0));
+            e.captureFirstStarts = nonNegative(capture.optInt("firstStarts", 0));
+            e.captureFailures = nonNegative(capture.optInt("failures", 0));
+            e.captureCancels = nonNegative(capture.optInt("cancels", 0));
         }
         return e.versionCode > 0 ? e : null;
     }

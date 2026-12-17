@@ -13,7 +13,8 @@ import java.util.TimeZone;
 /**
  * The status file this phone writes ({@code voiceflow-status} v1, the same
  * contract as the PC), plus an {@code update} block the gateway's canary rule
- * reads and a {@code cleanup} block with the drift-check counters. Counts and
+ * reads, a {@code cleanup} block with the drift-check counters and, once there
+ * is any, a {@code capture} block on how quickly recordings start. Counts and
  * short codes only: never dictated text, never words from the lists.
  */
 final class StatusReport {
@@ -80,7 +81,8 @@ final class StatusReport {
                 .put("writtenAt", iso(now))
                 .put("profile", profile)
                 .put("update", update)
-                .put("cleanup", cleanup);
+                .put("cleanup", cleanup)
+                .putOpt("capture", evidence.captureJson());
     }
 
     static String iso(long millis) {

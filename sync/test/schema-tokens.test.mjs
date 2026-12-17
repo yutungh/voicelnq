@@ -61,6 +61,20 @@ test("0.9.13: style-set, default-set and app-style edits; a status with reads", 
 	assert.deepEqual(s.status({ ...st, reads: { profile: [1, 2], op: ["correction", "style-set"] } }), []);
 });
 
+test("a phone's status with how quickly its microphone starts: totals, all of them or none", async () => {
+	const s = await loadSchemas(DEFAULT_SCHEMA_DIR);
+	const st = JSON.parse(await fs.readFile(path.join(FIXTURES, "status/sam/demo1.json"), "utf8"));
+	const capture = {
+		count: 5,
+		startDelayMs: { le50: 2, le100: 1, le150: 0, le200: 0, le300: 0, le500: 0, le1000: 1, over1000: 1 },
+		afterRelease: 2, worstMs: 1001, firstStarts: 1, failures: 1, cancels: 2,
+	};
+	assert.deepEqual(s.status({ ...st, capture }), []);
+	assert.ok(s.status({ ...st, capture: { ...capture, count: -1 } }).length);
+	assert.ok(s.status({ ...st, capture: { ...capture, startDelayMs: { le50: 2 } } }).length);
+	assert.ok(s.status({ ...st, capture: { count: 5 } }).length);
+});
+
 test("the validator refuses a schema keyword it does not implement", () => {
 	assert.throws(() => compileSchema({ type: "object", patternProperties: {} }), /unsupported keyword "patternProperties"/);
 	assert.throws(() => compileSchema({ properties: { a: { format: "date-time" } } }), /unsupported keyword "format"/);

@@ -111,6 +111,31 @@ public class StagedRolloutEvidenceTest {
     }
 
     @Test
+    public void howQuicklyTheMicrophoneStartsIsOnlyEverTotals() throws Exception {
+        UpdateEvidence evidence = UpdateEvidence.fresh(45, T0);
+        assertFalse("nothing to say before the first press", evidence.toJson().has("capture"));
+        evidence.recordCaptureStart(0, false, true);
+        evidence.recordCaptureStart(50, false, false);
+        evidence.recordCaptureStart(51, false, false);
+        evidence.recordCaptureStart(1000, true, false);
+        evidence.recordCaptureStart(1001, true, false);
+        evidence.recordCaptureFailure();
+        evidence.recordCaptureCancel();
+        evidence.recordCaptureCancel();
+        // As a restart reads it back.
+        UpdateEvidence reread = UpdateEvidence.fromJson(new JSONObject(evidence.toJson().toString()));
+        JSONObject capture = StatusReport.build(
+                new Enrolment("ph0a1b2c3d", "milo", "https://sync.pinewood.example"),
+                "0.9.4", "Android 17 (API 37)", T0, reread).getJSONObject("capture");
+        JSONObject expected = new JSONObject("{\"count\":5,\"startDelayMs\":{\"le50\":2,\"le100\":1,\"le150\":0,"
+                + "\"le200\":0,\"le300\":0,\"le500\":0,\"le1000\":1,\"over1000\":1},\"afterRelease\":2,"
+                + "\"worstMs\":1001,\"firstStarts\":1,\"failures\":1,\"cancels\":2}");
+        assertEquals(expected.toString(), capture.toString());
+        // A new version counts from nothing.
+        assertEquals(0, UpdateEvidence.forInstalled(reread, 46, T0 + 1).captureCount());
+    }
+
+    @Test
     public void theStatusNeverHoldsTheTokenOrDictatedText() throws Exception {
         UpdateEvidence evidence = UpdateEvidence.fresh(44, T0);
         evidence.recordDictation();

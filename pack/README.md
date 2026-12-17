@@ -181,7 +181,7 @@ The exact header and rules, and the shared cases, are in [`vectors/tidywords.jso
 
 ## Status file
 
-After each refresh that reached the folder, a device writes `status/<user>/<device>.json`: app version, OS, what it reads (`reads: {profile: [1, 2], op: [...]}`, since 0.9.13; `features: [...]` from 0.9.21), last sync, whether it used its copy, each layer's state, edits waiting to upload, issue codes and errors. It never holds dictated text or words from the lists. See [`fixtures/demo/status/sam/demo1.json`](fixtures/demo/status/sam/demo1.json).
+After each refresh that reached the folder, a device writes `status/<user>/<device>.json`: app version, OS, what it reads (`reads: {profile: [1, 2], op: [...]}`, since 0.9.13; `features: [...]` from 0.9.21), last sync, whether it used its copy, each layer's state, edits waiting to upload, issue codes and errors. A phone adds counts of its dictations, errors and tidy-ups, and (`capture`) how quickly its microphone starts. It never holds dictated text or words from the lists. See [`fixtures/demo/status/sam/demo1.json`](fixtures/demo/status/sam/demo1.json).
 
 ## Permissions on a shared folder
 
