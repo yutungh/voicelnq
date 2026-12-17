@@ -129,7 +129,7 @@ You use your own API keys, and requests go straight from your device to the prov
 | The transcript and your word list | The tidy-up provider you chose |
 | Text you ask the Android keyboard to rewrite or spell-check | The tidy-up provider you chose |
 | One dictation, your note and its context (matching words and spellings, the app name, the style) | The model you chose, only when you click **Find fixes** (desktop) |
-| Your word lists | Read from your folder, your GitHub repository (`api.github.com`) or your sync gateway. Desktop uploads its word edits and a status file there unless you turn uploads off. The phone sends its gateway a status report (app version and counts), not word edits |
+| Your word lists | Read from your folder, your GitHub repository (`api.github.com`) or your sync gateway. Desktop uploads its word edits and a status file there unless you turn uploads off. The phone sends its gateway a status report (app version, and counts such as dictations, errors and how quickly recordings start), not word edits |
 
 Where things are kept:
 

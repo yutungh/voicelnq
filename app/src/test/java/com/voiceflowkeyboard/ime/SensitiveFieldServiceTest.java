@@ -211,7 +211,8 @@ public class SensitiveFieldServiceTest {
                 ClassParameter.from(DeliveryGuard.Target.class,
                         new DeliveryGuard.Target("org.example.mail", "", 0)),
                 ClassParameter.from(java.util.List.class, new java.util.ArrayList<PhraseReplacement>()),
-                ClassParameter.from(TidyWords.Block.class, TidyWords.Block.EMPTY));
+                ClassParameter.from(TidyWords.Block.class, TidyWords.Block.EMPTY),
+                ClassParameter.from(SpeechCancel.class, null));
         shadowOf(Looper.getMainLooper()).idle();
         assertEquals("", text());
         assertEquals(1, Prefs.transcriptHistory(service).size());
@@ -235,7 +236,8 @@ public class SensitiveFieldServiceTest {
                 ClassParameter.from(boolean.class, true),
                 ClassParameter.from(DeliveryGuard.Target.class, startedIn),
                 ClassParameter.from(java.util.List.class, new java.util.ArrayList<PhraseReplacement>()),
-                ClassParameter.from(TidyWords.Block.class, TidyWords.Block.EMPTY));
+                ClassParameter.from(TidyWords.Block.class, TidyWords.Block.EMPTY),
+                ClassParameter.from(SpeechCancel.class, null));
         shadowOf(Looper.getMainLooper()).idle();
         assertEquals("", text());
         assertEquals(1, Prefs.transcriptHistory(service).size());
@@ -260,7 +262,8 @@ public class SensitiveFieldServiceTest {
                 ClassParameter.from(DeliveryGuard.Target.class,
                         ReflectionHelpers.<DeliveryGuard.Target>callInstanceMethod(service, "currentDeliveryTarget")),
                 ClassParameter.from(java.util.List.class, corrections),
-                ClassParameter.from(TidyWords.Block.class, TidyWords.Block.EMPTY));
+                ClassParameter.from(TidyWords.Block.class, TidyWords.Block.EMPTY),
+                ClassParameter.from(SpeechCancel.class, null));
         shadowOf(Looper.getMainLooper()).idle();
         assertTrue(text(), text().contains("Kestrel"));
         assertFalse(text(), text().contains("Falcon"));
@@ -281,7 +284,8 @@ public class SensitiveFieldServiceTest {
                 ClassParameter.from(DeliveryGuard.Target.class,
                         ReflectionHelpers.<DeliveryGuard.Target>callInstanceMethod(service, "currentDeliveryTarget")),
                 ClassParameter.from(java.util.List.class, new java.util.ArrayList<PhraseReplacement>()),
-                ClassParameter.from(TidyWords.Block.class, TidyWords.Block.EMPTY));
+                ClassParameter.from(TidyWords.Block.class, TidyWords.Block.EMPTY),
+                ClassParameter.from(SpeechCancel.class, null));
         shadowOf(Looper.getMainLooper()).idle();
     }
 

@@ -65,7 +65,7 @@ final class OpenAiClient {
 
     /** Same as {@link #transcribe}, on an explicit model (the availability fallback). */
     static String transcribeWith(Context context, String model, File audioFile, DictationLanguage language) throws Exception {
-        return transcribeWith(context, model, audioFile, language, WordLists.forDictation(context, ""));
+        return transcribeWith(context, model, audioFile, language, WordLists.forDictation(context, ""), null);
     }
 
     /**
@@ -73,7 +73,7 @@ final class OpenAiClient {
      * keywords), the same for every model the availability fallback tries.
      */
     static String transcribeWith(Context context, String model, File audioFile, DictationLanguage language,
-                                 WordLists.DictationWords words) throws Exception {
+                                 WordLists.DictationWords words, SpeechCancel cancel) throws Exception {
         String apiKey = requiredApiKey(context);
         if (isRealtimeOnlyTranscriptionModel(model)) {
             throw new IllegalStateException("GPT Live Transcribe requires a Realtime connection. Choose GPT Transcribe instead.");
@@ -84,15 +84,11 @@ final class OpenAiClient {
                 : Collections.emptyList();
         String boundary = "VoiceFlowKeyboardBoundary" + System.currentTimeMillis();
 
-        HttpURLConnection connection = (HttpURLConnection) new URL(TRANSCRIPTIONS_URL).openConnection();
-        connection.setRequestMethod("POST");
-        connection.setDoOutput(true);
-        connection.setConnectTimeout(30000);
-        connection.setReadTimeout(120000);
+        HttpURLConnection connection = ModelRequest.post(TRANSCRIPTIONS_URL);
         connection.setRequestProperty("Authorization", "Bearer " + apiKey);
         connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
 
-        try (OutputStream out = connection.getOutputStream()) {
+        String response = ModelRequest.send(connection, cancel, out -> {
             writePart(out, boundary, "model", model);
             if (!vocabularyPrompt.isEmpty()) {
                 writePart(out, boundary, "prompt", vocabularyPrompt);
@@ -108,9 +104,7 @@ final class OpenAiClient {
             }
             writeFilePart(out, boundary, "file", audioFile, "voiceflow-keyboard.m4a", "audio/mp4");
             out.write(("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-        }
-
-        String response = readResponse(connection);
+        }, OpenAiClient::readResponse);
         JSONObject json = new JSONObject(response);
         if (!json.optString("text").isEmpty()) {
             return json.getString("text").trim();
@@ -146,7 +140,7 @@ final class OpenAiClient {
             int expression,
             boolean strictLanguage
     ) throws Exception {
-        return transformWith(context, model, transcript, preset, expression, strictLanguage, "");
+        return transformWith(context, model, transcript, preset, expression, strictLanguage, "", null);
     }
 
     /** {@code tidyWords}: 0.8.4, the tidy-up's word list ({@link TidyWords}), after the style's instructions. */
@@ -157,7 +151,8 @@ final class OpenAiClient {
             String preset,
             int expression,
             boolean strictLanguage,
-            String tidyWords
+            String tidyWords,
+            SpeechCancel cancel
     ) throws Exception {
         String prompt = TidyWords.withBlock(
                 nonEmpty(Prefs.promptForPreset(context, preset, expression), Prefs.defaultPromptForPreset(preset)),
@@ -167,7 +162,8 @@ final class OpenAiClient {
                 model,
                 prompt,
                 DictationText.transcriptInput(transcript, !Prefs.isFunVoiceStyle(preset), strictLanguage),
-                Prefs.historyVariantKey(preset, expression)
+                Prefs.historyVariantKey(preset, expression),
+                cancel
         );
     }
 
@@ -177,7 +173,8 @@ final class OpenAiClient {
                 nonEmpty(Prefs.transformModel(context), "gpt-5.4-mini"),
                 sourceText,
                 instruction,
-                prompt
+                prompt,
+                null
         );
     }
 
@@ -186,7 +183,8 @@ final class OpenAiClient {
             String model,
             String sourceText,
             String instruction,
-            String prompt
+            String prompt,
+            SpeechCancel cancel
     ) throws Exception {
         String input = "Editing instruction:\n" + instruction + "\n\nSource text:\n" + sourceText;
         return transformWithPrompt(
@@ -194,7 +192,8 @@ final class OpenAiClient {
                 model,
                 prompt,
                 input,
-                "instruction"
+                "instruction",
+                cancel
         );
     }
 
@@ -203,7 +202,8 @@ final class OpenAiClient {
             String model,
             String prompt,
             String input,
-            String cacheKey
+            String cacheKey,
+            SpeechCancel cancel
     ) throws Exception {
         String apiKey = requiredApiKey(context);
         JSONObject baseBody = new JSONObject()
@@ -214,12 +214,12 @@ final class OpenAiClient {
         boolean hasLatencyOptions = addLatencyOptions(body, model, cacheKey, prompt);
         String response;
         try {
-            response = sendResponsesRequest(apiKey, body);
+            response = sendResponsesRequest(apiKey, body, cancel);
         } catch (IOException e) {
             if (!hasLatencyOptions || !looksLikeLatencyOptionRejection(e)) {
                 throw e;
             }
-            response = sendResponsesRequest(apiKey, baseBody);
+            response = sendResponsesRequest(apiKey, baseBody, cancel);
         }
 
         JSONObject json = new JSONObject(response);
@@ -433,20 +433,14 @@ final class OpenAiClient {
         return 7;
     }
 
-    private static String sendResponsesRequest(String apiKey, JSONObject body) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(RESPONSES_URL).openConnection();
-        connection.setRequestMethod("POST");
-        connection.setDoOutput(true);
-        connection.setConnectTimeout(30000);
-        connection.setReadTimeout(120000);
+    private static String sendResponsesRequest(String apiKey, JSONObject body, SpeechCancel cancel) throws IOException {
+        HttpURLConnection connection = ModelRequest.post(RESPONSES_URL);
         connection.setRequestProperty("Authorization", "Bearer " + apiKey);
         connection.setRequestProperty("Content-Type", "application/json");
 
-        try (OutputStream out = connection.getOutputStream()) {
-            out.write(body.toString().getBytes(StandardCharsets.UTF_8));
-        }
-
-        return readResponse(connection);
+        return ModelRequest.send(connection, cancel,
+                out -> out.write(body.toString().getBytes(StandardCharsets.UTF_8)),
+                OpenAiClient::readResponse);
     }
 
     private static boolean addLatencyOptions(JSONObject body, String model, String preset, String prompt) throws Exception {

@@ -38,23 +38,19 @@ final class XAiClient {
     private XAiClient() {
     }
 
-    static String transcribe(Context context, File audioFile) throws Exception {
+    static String transcribe(Context context, File audioFile, SpeechCancel cancel) throws Exception {
         String apiKey = requiredApiKey(context);
         String boundary = "VoiceFlowKeyboardBoundary" + System.currentTimeMillis();
-        HttpURLConnection connection = (HttpURLConnection) new URL(STT_URL).openConnection();
-        connection.setRequestMethod("POST");
-        connection.setDoOutput(true);
-        connection.setConnectTimeout(30000);
-        connection.setReadTimeout(120000);
+        HttpURLConnection connection = ModelRequest.post(STT_URL);
         connection.setRequestProperty("Authorization", "Bearer " + apiKey);
         connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
 
-        try (OutputStream out = connection.getOutputStream()) {
+        String response = ModelRequest.send(connection, cancel, out -> {
             writeFilePart(out, boundary, "file", audioFile, "voiceflow-keyboard.m4a", "audio/mp4");
             out.write(("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-        }
+        }, answered -> readResponse(answered, "xAI transcription"));
 
-        JSONObject json = new JSONObject(readResponse(connection, "xAI transcription"));
+        JSONObject json = new JSONObject(response);
         String text = json.optString("text", "").trim();
         if (!text.isEmpty()) {
             return text;
@@ -93,7 +89,7 @@ final class XAiClient {
             int expression,
             boolean strictLanguage
     ) throws Exception {
-        return transformWith(context, model, transcript, preset, expression, strictLanguage, "");
+        return transformWith(context, model, transcript, preset, expression, strictLanguage, "", null);
     }
 
     /** {@code tidyWords}: 0.8.4, the tidy-up's word list ({@link TidyWords}), in the system prompt after the style's. */
@@ -104,7 +100,8 @@ final class XAiClient {
             String preset,
             int expression,
             boolean strictLanguage,
-            String tidyWords
+            String tidyWords,
+            SpeechCancel cancel
     ) throws Exception {
         String prompt = TidyWords.withBlock(
                 nonEmpty(Prefs.promptForPreset(context, preset, expression), Prefs.defaultPromptForPreset(preset)),
@@ -113,7 +110,8 @@ final class XAiClient {
                 context,
                 model,
                 prompt,
-                DictationText.transcriptInput(transcript, !Prefs.isFunVoiceStyle(preset), strictLanguage)
+                DictationText.transcriptInput(transcript, !Prefs.isFunVoiceStyle(preset), strictLanguage),
+                cancel
         );
     }
 
@@ -123,7 +121,8 @@ final class XAiClient {
                 nonEmpty(Prefs.transformModel(context), Prefs.defaultTransformModel(Prefs.PROVIDER_XAI)),
                 sourceText,
                 instruction,
-                prompt
+                prompt,
+                null
         );
     }
 
@@ -132,18 +131,21 @@ final class XAiClient {
             String model,
             String sourceText,
             String instruction,
-            String prompt
+            String prompt,
+            SpeechCancel cancel
     ) throws Exception {
         String input = "Editing instruction:\n" + instruction + "\n\nSource text:\n" + sourceText;
         return transformWithPrompt(
                 context,
                 model,
                 prompt,
-                input
+                input,
+                cancel
         );
     }
 
-    private static String transformWithPrompt(Context context, String model, String prompt, String input) throws Exception {
+    private static String transformWithPrompt(Context context, String model, String prompt, String input,
+                                              SpeechCancel cancel) throws Exception {
         String apiKey = requiredApiKey(context);
         JSONObject body = new JSONObject()
                 .put("model", model)
@@ -159,13 +161,13 @@ final class XAiClient {
 
         String response;
         try {
-            response = sendChat(apiKey, body);
+            response = sendChat(apiKey, body, cancel);
         } catch (IOException e) {
             if (!looksLikeReasoningOptionRejection(e)) {
                 throw e;
             }
             body.remove("reasoning_effort");
-            response = sendChat(apiKey, body);
+            response = sendChat(apiKey, body, cancel);
         }
 
         JSONObject json = new JSONObject(response);
@@ -255,18 +257,13 @@ final class XAiClient {
         return false;
     }
 
-    private static String sendChat(String apiKey, JSONObject body) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(CHAT_URL).openConnection();
-        connection.setRequestMethod("POST");
-        connection.setDoOutput(true);
-        connection.setConnectTimeout(30000);
-        connection.setReadTimeout(120000);
+    private static String sendChat(String apiKey, JSONObject body, SpeechCancel cancel) throws IOException {
+        HttpURLConnection connection = ModelRequest.post(CHAT_URL);
         connection.setRequestProperty("Authorization", "Bearer " + apiKey);
         connection.setRequestProperty("Content-Type", "application/json");
-        try (OutputStream out = connection.getOutputStream()) {
-            out.write(body.toString().getBytes(StandardCharsets.UTF_8));
-        }
-        return readResponse(connection, "xAI transform");
+        return ModelRequest.send(connection, cancel,
+                out -> out.write(body.toString().getBytes(StandardCharsets.UTF_8)),
+                answered -> readResponse(answered, "xAI transform"));
     }
 
     private static void writeFilePart(

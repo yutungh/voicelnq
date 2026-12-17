@@ -395,6 +395,12 @@ public class RecordingPanelServiceTest {
     @Test public void stopWithNoAudioBringsTheKeysBack() {
         tap("Dictate");
         tap("Stop and insert");
+        // The microphone stays on for a moment after Stop.
+        long until = System.currentTimeMillis() + 10_000;
+        while (field("recording") && System.currentTimeMillis() < until) {
+            SystemClock.sleep(20);
+            idle();
+        }
         assertFalse(field("recording"));
         assertFalse(field("processing"));
         assertKeysBack();
@@ -430,7 +436,8 @@ public class RecordingPanelServiceTest {
                 ClassParameter.from(boolean.class, remember),
                 ClassParameter.from(DeliveryGuard.Target.class, target),
                 ClassParameter.from(List.class, new ArrayList<PhraseReplacement>()),
-                ClassParameter.from(TidyWords.Block.class, TidyWords.Block.EMPTY));
+                ClassParameter.from(TidyWords.Block.class, TidyWords.Block.EMPTY),
+                ClassParameter.from(SpeechCancel.class, null));
         idle();
     }
 

@@ -14,8 +14,8 @@ android {
         applicationId "com.voiceflowkeyboard.ime"
         minSdk 26
         targetSdk 35
-        versionCode 60
-        versionName "0.9.4"
+        versionCode 61
+        versionName "0.9.5"
     }
 
     // The phones' certificate. Release builds are signed with the same key as every

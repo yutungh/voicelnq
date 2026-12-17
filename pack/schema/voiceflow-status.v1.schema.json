@@ -46,6 +46,34 @@
 				}
 			}
 		},
+		"capture": {
+			"type": "object",
+			"description": "Phones only, and only once there is something to count: how quickly the microphone starts after a finger touches Dictate, for dictations sent to a cloud speech model. Totals for the installed version. Never text, sound, sound levels or single dictations.",
+			"required": ["count", "startDelayMs", "afterRelease", "worstMs", "firstStarts", "failures", "cancels"],
+			"properties": {
+				"count": { "type": "integer", "minimum": 0, "description": "Recordings started by a touch: the sum of startDelayMs." },
+				"startDelayMs": {
+					"type": "object",
+					"description": "How many started within each delay, from the touch to the microphone running. Each bucket starts where the one before it ends.",
+					"required": ["le50", "le100", "le150", "le200", "le300", "le500", "le1000", "over1000"],
+					"properties": {
+						"le50": { "type": "integer", "minimum": 0 },
+						"le100": { "type": "integer", "minimum": 0 },
+						"le150": { "type": "integer", "minimum": 0 },
+						"le200": { "type": "integer", "minimum": 0 },
+						"le300": { "type": "integer", "minimum": 0 },
+						"le500": { "type": "integer", "minimum": 0 },
+						"le1000": { "type": "integer", "minimum": 0 },
+						"over1000": { "type": "integer", "minimum": 0 }
+					}
+				},
+				"afterRelease": { "type": "integer", "minimum": 0, "description": "Recordings whose microphone was running only after the finger had left." },
+				"worstMs": { "type": "integer", "minimum": 0, "description": "The longest delay." },
+				"firstStarts": { "type": "integer", "minimum": 0, "description": "Recordings that were the first since the keyboard service started." },
+				"failures": { "type": "integer", "minimum": 0, "description": "Times the microphone could not be started." },
+				"cancels": { "type": "integer", "minimum": 0, "description": "Recordings cancelled by the touch that started them, by sliding off Dictate or because the phone took the touch away: nothing was kept or sent." }
+			}
+		},
 		"profile": {
 			"type": "object",
 			"properties": {
