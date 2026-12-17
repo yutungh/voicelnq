@@ -29,11 +29,19 @@ final class FakeMicrophone implements CloudRecorder.Source, CloudRecorder.Schedu
     long startTakes;
     Exception startFails;
     boolean stopFails;
+    /** Stopping at the very moment capture began fails, as on a phone. */
+    boolean emptyStopFails;
+    /** Run as each step begins, for what the user does meanwhile. */
+    Runnable whileCreating = () -> { };
+    Runnable whileOpening = () -> { };
+    Runnable whilePreparing = () -> { };
     float loudness;
     int bytes = 1_000;
 
     final List<File> files = new ArrayList<>();
     int opened;
+    /** How often a microphone was really turned on. */
+    int started;
     int released;
     /** The most microphones that were ever open at once. */
     int mostOpen;
@@ -83,23 +91,32 @@ final class FakeMicrophone implements CloudRecorder.Source, CloudRecorder.Schedu
         File file = File.createTempFile("fake-dictation-", ".m4a", directory);
         file.deleteOnExit();
         files.add(file);
+        whileCreating.run();
         return file;
     }
 
     @Override public CloudRecorder.Microphone openMicrophone() {
         opened++;
         mostOpen = Math.max(mostOpen, opened - released);
+        whileOpening.run();
         return new CloudRecorder.Microphone() {
             private File target;
+            private long startedAt;
 
-            @Override public void start(File file) throws Exception {
+            @Override public void prepare(File file) {
+                target = file;
+                whilePreparing.run();
+            }
+
+            @Override public void start() throws Exception {
                 now += startTakes;
                 if (startFails != null) throw startFails;
-                target = file;
+                started++;
+                startedAt = now;
             }
 
             @Override public void stop() throws Exception {
-                if (stopFails) throw new RuntimeException("stop failed: -1007");
+                if (stopFails || emptyStopFails && now == startedAt) throw new RuntimeException("stop failed: -1007");
                 try (FileOutputStream out = new FileOutputStream(target)) {
                     out.write(new byte[bytes]);
                 }

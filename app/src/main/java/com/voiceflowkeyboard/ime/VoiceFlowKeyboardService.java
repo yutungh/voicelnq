@@ -298,8 +298,14 @@ public class VoiceFlowKeyboardService extends InputMethodService {
     private View workingCancelButton;
     /** The cloud recorder: opens, stops and releases the microphone on its own worker. */
     private CloudRecorder cloudRecorder;
-    /** The finger on a Dictate control whose capture is not a dictation yet; null when there is none. */
+    /** The finger on a Dictate control, capturing or not, until its click; null when there is none. */
     private DictatePress press;
+    /** The finger on the listening bar's Cancel: nothing is sent until it is clear what it meant. */
+    private CancelTouch cancelTouch = CancelTouch.NONE;
+    /** A finished recording waiting for {@link #cancelTouch}; null when none is. */
+    private File heldAudio;
+    /** An offline dictation waiting for the cloud recorder to let go of the microphone. */
+    private OfflineStart offlineStart;
     /** When the finger left the Dictate control being tapped; 0 for a click alone. */
     private long dictateReleasedAt;
     /** {@link #recording}, but the microphone is not running yet: the bar says Starting. */
@@ -381,8 +387,9 @@ public class VoiceFlowKeyboardService extends InputMethodService {
 
     @Override
     public View onCreateInputView() {
-        // The button under the finger is about to go, and its click with it.
+        // The buttons under the fingers are about to go, and their clicks with them.
         discardPress();
+        settleCancelTouch();
         ui = Palette.from(this);
         colors = KeyColors.from(ui);
         // The framework calls this again after a configuration change, so this
@@ -866,6 +873,7 @@ public class VoiceFlowKeyboardService extends InputMethodService {
     private void cancelRecordingIfKeyboardShouldReset() {
         // Whatever the setting: a press belongs to the field it was made in.
         discardPress();
+        settleCancelTouch();
         if (!recording || processing || !Prefs.cancelRecordingWhenHidden(this)) {
             return;
         }
@@ -1179,10 +1187,14 @@ public class VoiceFlowKeyboardService extends InputMethodService {
             haptic(v);
             if (retoneMode) {
                 closeRetoneOverlay("Retone canceled");
+            } else if (processing) {
+                // The recording ended as this was tapped: it is still not wanted.
+                cancelSpeechRequest();
             } else {
                 cancelRecording();
             }
         });
+        watchCancelTouch(cancelRecordingButton);
         listeningBar.addView(cancelRecordingButton);
         stopButton = tonalPill(compactBar ? "" : "Stop", R.drawable.ph_stop_fill, 40);
         stopButton.setContentDescription("Stop and insert");
@@ -2338,6 +2350,10 @@ public class VoiceFlowKeyboardService extends InputMethodService {
         doneBar.setVisibility(done ? View.VISIBLE : View.GONE);
         boolean header = mode == VoiceBar.Mode.HISTORY || mode == VoiceBar.Mode.RETONE;
         headerBar.setVisibility(header ? View.VISIBLE : View.GONE);
+        if (header) {
+            // Opened with another finger: Dictate is not on screen any more.
+            discardPress();
+        }
         syncRecordingPanel(mode);
 
         switch (mode) {
@@ -3098,6 +3114,7 @@ public class VoiceFlowKeyboardService extends InputMethodService {
         openAllStylesNext = false;
         int keptScrollY = !entering && voiceStyleScroller != null ? voiceStyleScroller.getScrollY() : 0;
         voiceStyleOverlay.animate().cancel();
+        discardPressInSheet();
         voiceStyleOverlay.removeAllViews();
         voiceStyleOverlay.setOrientation(LinearLayout.VERTICAL);
         voiceStyleOverlay.setPadding(dp(16), dp(2), dp(8), dp(2));
@@ -3557,6 +3574,7 @@ public class VoiceFlowKeyboardService extends InputMethodService {
         }
         voiceStyleOverlay.animate().cancel();
         voiceStyleOverlay.setVisibility(View.GONE);
+        discardPressInSheet();
         voiceStyleOverlay.removeAllViews();
         voiceStyleOverlay.setAlpha(1f);
         voiceStyleScroller = null;
@@ -3909,6 +3927,11 @@ public class VoiceFlowKeyboardService extends InputMethodService {
     }
 
     private void setKeyboardLocked(boolean locked) {
+        if (locked) {
+            // Something else has begun (a retry, a retone, a recording): a finger still on
+            // Dictate starts nothing, and its microphone closes before the button is disabled.
+            discardPress();
+        }
         if (locked && emojiPicker != null) populateKeyboardPanel(keyboardPanel);
         for (TextView button : keyButtons) {
             button.setEnabled(!locked);
@@ -6186,7 +6209,8 @@ public class VoiceFlowKeyboardService extends InputMethodService {
         // 0.9.3: the style's own speech model, decided now, before cloud or offline routing.
         // A style switched on the recording panel keeps the model chosen here.
         // 0.9.4: the style of the letter keyboard in use, fixed here once for the recorder too.
-        String preset = choice.presetAtStart(defaultPreset());
+        // The saved default is read only when no one-off style is waiting: it parses the styles.
+        String preset = choice.oneOff ? choice.preset : defaultPreset();
         SpeechModels.Resolved speech = SpeechModels.atRecordStart(this, preset);
         String provider = speech.used.provider;
         boolean chinese = dictationLanguage().isChinese();
@@ -6212,18 +6236,28 @@ public class VoiceFlowKeyboardService extends InputMethodService {
 
     // --------------------------------------------------------- the press on Dictate
 
-    /** A finger on a Dictate control, from touching it until its click or until it is called off. */
+    /**
+     * A finger on a Dictate control, from touching it until its click or until it is called off.
+     * Kept for every touch, also one that captures nothing (offline, or refused), so that a
+     * press called off never clicks.
+     */
     private static final class DictatePress {
         final View button;
+        /** Null when nothing could start as it was made. */
         final DictationPlan plan;
+        final boolean capturing;
+        final boolean inSheet;
+        /** The style in use as it was made: another one needs another plan. */
+        final String preset;
         final CharSequence words;
         long releasedAt;
-        /** The microphone could not be started, and the bar said so: the click does nothing more. */
-        boolean failed;
 
-        DictatePress(View button, DictationPlan plan) {
+        DictatePress(View button, DictationPlan plan, boolean capturing, boolean inSheet, String preset) {
             this.button = button;
             this.plan = plan;
+            this.capturing = capturing;
+            this.inSheet = inSheet;
+            this.preset = preset;
             this.words = button instanceof TextView ? ((TextView) button).getText() : "";
         }
     }
@@ -6242,14 +6276,10 @@ public class VoiceFlowKeyboardService extends InputMethodService {
             return false;
         });
         button.setOnClickListener(v -> {
+            toggleVoiceCapture();
             if (styleSheetOpen()) {
                 hideVoiceStyleOverlay();
             }
-            if (press != null && press.failed) {
-                discardPress();
-                return;
-            }
-            toggleVoiceCapture();
             hapticUnlessCloudCapture(barHost);
         });
     }
@@ -6267,10 +6297,7 @@ public class VoiceFlowKeyboardService extends InputMethodService {
         if (action == MotionEvent.ACTION_CANCEL) {
             discardPress();
         } else if (action == MotionEvent.ACTION_MOVE) {
-            // The same distance at which the view itself gives up the click.
-            int slop = ViewConfiguration.get(this).getScaledTouchSlop();
-            if (event.getX() < -slop || event.getY() < -slop
-                    || event.getX() >= button.getWidth() + slop || event.getY() >= button.getHeight() + slop) {
+            if (draggedOff(button, event)) {
                 discardPress();
             }
         } else if (action == MotionEvent.ACTION_UP) {
@@ -6285,19 +6312,29 @@ public class VoiceFlowKeyboardService extends InputMethodService {
         }
     }
 
+    /** The same distance at which the view itself gives up the click. */
+    private boolean draggedOff(View button, MotionEvent event) {
+        int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        return event.getX() < -slop || event.getY() < -slop
+                || event.getX() >= button.getWidth() + slop || event.getY() >= button.getHeight() + slop;
+    }
+
     private void pressDictate(View button, long pressedAt) {
+        if (press != null && press.button == button && press.releasedAt > 0) {
+            return; // the tap before this one is complete, its click on the way
+        }
         discardPress();
-        if (recording || processing || !shouldAllowVoiceCapture()) {
-            return;
+        DictationPlan plan = null;
+        boolean capturing = false;
+        if (!recording && !processing && shouldAllowVoiceCapture()) {
+            plan = planDictation();
+            // Otherwise the click says why not, or starts the offline recorder.
+            capturing = plan.refusal == null && plan.route == DictationRoute.CLOUD
+                    && !voiceCallOwnsMicrophone() && hasAudioPermission()
+                    && cloudRecorder.begin(true, pressedAt);
         }
-        DictationPlan plan = planDictation();
-        if (plan.refusal != null || plan.route != DictationRoute.CLOUD
-                || voiceCallOwnsMicrophone() || !hasAudioPermission()) {
-            // The click says why not, or starts the offline recorder.
-            return;
-        }
-        if (cloudRecorder.begin(true, pressedAt)) {
-            press = new DictatePress(button, plan);
+        press = new DictatePress(button, plan, capturing, styleSheetOpen(), choice.preset);
+        if (capturing) {
             showPress(press, VoiceBar.STARTING, 0.55f);
         }
     }
@@ -6314,38 +6351,131 @@ public class VoiceFlowKeyboardService extends InputMethodService {
     }
 
     private void showUnpressed(DictatePress pressed) {
+        if (!pressed.capturing) {
+            return;
+        }
         showPress(pressed, pressed.words, 1f);
         if (pressed.words.length() > 0) {
             ((TextView) pressed.button).setMinWidth(dp(48));
         }
     }
 
-    /** The tap is complete: the plan its press was made with, or null when there is no capture to keep. */
+    /** The tap is complete: the plan its press was made with, or null when a new one is needed. */
     private DictationPlan claimPress() {
         DictatePress pressed = press;
         dictateReleasedAt = 0;
-        if (pressed == null || !cloudRecorder.provisional()
-                || pressed.plan.chinese != dictationLanguage().isChinese()) {
+        if (pressed == null) {
+            return null;
+        }
+        if (pressed.plan == null
+                || pressed.capturing != cloudRecorder.provisional()
+                || pressed.plan.chinese != dictationLanguage().isChinese()
+                || !pressed.preset.equals(choice.preset)) {
             discardPress();
             return null;
         }
         press = null;
+        if (pressed.releasedAt == 0) {
+            // Clicked by something else with the finger still there: its leaving is not Stop.
+            dropClick(pressed.button);
+        }
         dictateReleasedAt = pressed.releasedAt;
         showUnpressed(pressed);
         return pressed.plan;
     }
 
-    /** A press that will not be a dictation: nothing is kept or sent, and the microphone closes. */
+    /**
+     * A press that will not be a dictation: nothing is kept or sent, the microphone closes, and
+     * the finger leaving clicks nothing. An offline dictation still waiting to start goes too.
+     */
     private void discardPress() {
+        forgetOfflineStart();
         DictatePress pressed = press;
         if (pressed == null) {
             return;
         }
         press = null;
+        // Or that click would look like one made without a touch, and start a dictation where
+        // the user is now.
+        dropClick(pressed.button);
         showUnpressed(pressed);
         if (cloudRecorder.provisional()) {
             cloudRecorder.cancel();
             recordEvidence(UpdateEvidence::recordCaptureCancel);
+        }
+    }
+
+    /** Drops the click of the touch on {@code button}, waiting or still to come; the next touch clicks as usual. */
+    private static void dropClick(View button) {
+        button.setPressed(false);
+        button.cancelPendingInputEvents();
+    }
+
+    private void forgetOfflineStart() {
+        if (offlineStart != null) {
+            offlineStart = null;
+            if (VoiceBar.STARTING.equals(barMessage)) {
+                clearBarMessage();
+            }
+        }
+    }
+
+    /** The sheet's own Dictate button is about to go. */
+    private void discardPressInSheet() {
+        if (press != null && press.inSheet) {
+            discardPress();
+        }
+    }
+
+    // ---------------------------------------------------------- the touch on Cancel
+
+    private enum CancelTouch { NONE, DOWN, RELEASED }
+
+    /**
+     * The end of the tail can come between the touch on Cancel and its click, which then has
+     * nothing left to cancel. So the recording waits while the finger is there: a tap discards
+     * it, and sliding off lets it go on.
+     */
+    @SuppressLint("ClickableViewAccessibility") // only watches: the view still handles the touch and clicks
+    private void watchCancelTouch(View button) {
+        button.setOnTouchListener((view, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                cancelTouch = CancelTouch.DOWN;
+            } else if (cancelTouch != CancelTouch.DOWN) {
+                return false;
+            } else if (action == MotionEvent.ACTION_CANCEL
+                    || action == MotionEvent.ACTION_MOVE && draggedOff(view, event)) {
+                letGoOfCancel();
+            } else if (action == MotionEvent.ACTION_UP) {
+                cancelTouch = CancelTouch.RELEASED;
+                // As for Dictate: after the click, if there is one.
+                mainHandler.post(() -> mainHandler.post(() -> {
+                    if (cancelTouch == CancelTouch.RELEASED) {
+                        letGoOfCancel();
+                    }
+                }));
+            }
+            return false;
+        });
+    }
+
+    /** Not a tap on Cancel after all: a recording that finished meanwhile goes on. */
+    private void letGoOfCancel() {
+        cancelTouch = CancelTouch.NONE;
+        File audio = heldAudio;
+        heldAudio = null;
+        if (audio != null) {
+            finishCloudRecording(audio);
+        }
+    }
+
+    /** The bar or the field is going away under the finger: a finished tap counts, half of one does not. */
+    private void settleCancelTouch() {
+        if (cancelTouch == CancelTouch.RELEASED && recording && !processing) {
+            cancelRecording();
+        } else {
+            letGoOfCancel();
         }
     }
 
@@ -6749,7 +6879,7 @@ public class VoiceFlowKeyboardService extends InputMethodService {
             setStatus("No connection. Connect once to download offline model.");
             return;
         }
-        startOfflineRecordingNow("Offline fallback from " + Prefs.providerLabel(selectedProvider), fallbackProvider);
+        startOfflineRecording(fallbackProvider);
     }
 
     private void toggleCloudRecording() {
@@ -6797,16 +6927,13 @@ public class VoiceFlowKeyboardService extends InputMethodService {
     private final class CloudCaptureListener implements CloudRecorder.Listener {
         @Override
         public void onStarted() {
-            if (press != null) {
+            if (press != null && press.capturing) {
                 showPress(press, VoiceBar.listeningLabel(false, false, false), 1f);
             }
         }
 
         @Override
         public void onRecording(CloudRecorder.Timings timings) {
-            // Not before: a press that was called off, or a microphone that would not start,
-            // leaves an earlier dictation that failed there to be tried again.
-            discardPendingRetry();
             if (timings.touched) {
                 recordEvidence(e -> e.recordCaptureStart(timings.delayMs, timings.afterRelease, timings.first));
             }
@@ -6828,16 +6955,21 @@ public class VoiceFlowKeyboardService extends InputMethodService {
                 finishProcessingState(message);
                 return;
             }
-            if (press != null) {
-                press.failed = true;
-                showUnpressed(press);
-            }
+            // Said once: the finger leaving does not try again.
+            discardPress();
             setStatus(message);
         }
 
         @Override
         public void onFinished(File audio) {
             finishCloudRecording(audio);
+        }
+
+        @Override
+        public void onExpired() {
+            recordEvidence(UpdateEvidence::recordCaptureCancel);
+            discardPress();
+            setStatus("Tap Dictate, then speak");
         }
     }
 
@@ -6869,6 +7001,8 @@ public class VoiceFlowKeyboardService extends InputMethodService {
         if (captureStopping) {
             return;
         }
+        // First, so the tail counts from the tap and not from after the work below.
+        boolean ending = cloudRecorder.finishWithTail();
         captureStopping = true;
         stoppingCapture = new CloudCapture(
                 null,
@@ -6895,13 +7029,17 @@ public class VoiceFlowKeyboardService extends InputMethodService {
         }
         renderRecordingPanel();
         renderBar();
-        if (!cloudRecorder.finishWithTail()) {
+        if (!ending) {
             finishCloudRecording(null);
         }
     }
 
     /** The microphone has let go: on to the speech model, or back to the keys when there is no sound. */
     private void finishCloudRecording(File audio) {
+        if (audio != null && cancelTouch != CancelTouch.NONE) {
+            heldAudio = audio;
+            return;
+        }
         CloudCapture stopped = stoppingCapture;
         stoppingCapture = null;
         captureStopping = false;
@@ -6913,6 +7051,8 @@ public class VoiceFlowKeyboardService extends InputMethodService {
             finishProcessingState("No audio captured.");
             return;
         }
+        // Only now is there something to take the place of an earlier dictation that failed.
+        discardPendingRetry();
         processing = true;
         setKeyboardLocked(true);
         showCaptureProcessingState();
@@ -7152,7 +7292,7 @@ public class VoiceFlowKeyboardService extends InputMethodService {
             prepareOfflineModel(provider);
             return;
         }
-        startOfflineRecordingNow("Recording offline", provider);
+        startOfflineRecording(provider);
     }
 
     private void prepareOfflineModel(String provider) {
@@ -7171,18 +7311,82 @@ public class VoiceFlowKeyboardService extends InputMethodService {
         });
     }
 
-    private void startOfflineRecordingNow(String statusPrefix, String provider) {
+    /** An offline dictation waiting for the microphone: what it was asked for as, and where. */
+    private static final class OfflineStart {
+        final String provider;
+        final int editorSession;
+        final String preset;
+        final SpeechModels.Resolved speech;
+        final boolean translation;
+        final String targetLanguage;
+        final boolean creation;
+        final boolean instruction;
+        final String instructionSource;
+
+        OfflineStart(String provider, int editorSession, String preset, SpeechModels.Resolved speech,
+                     boolean translation, String targetLanguage, boolean creation, boolean instruction,
+                     String instructionSource) {
+            this.provider = provider;
+            this.editorSession = editorSession;
+            this.preset = preset;
+            this.speech = speech;
+            this.translation = translation;
+            this.targetLanguage = targetLanguage;
+            this.creation = creation;
+            this.instruction = instruction;
+            this.instructionSource = instructionSource;
+        }
+    }
+
+    /**
+     * Never two recorders on one microphone: at once when the cloud recorder has let go of it,
+     * which is nearly always, else as soon as it has. A press, another capture or another field
+     * in between calls the waiting one off ({@link #discardPress}).
+     */
+    private void startOfflineRecording(String provider) {
+        OfflineStart start = new OfflineStart(provider, editorSession, pendingStartPreset, recordingSpeech,
+                translationCapture, translationTargetLanguage, creationCapture, instructionCapture, instructionSourceText);
+        offlineStart = start;
+        cloudRecorder.whenReleased(() -> resumeOfflineStart(start));
+        if (offlineStart == start) {
+            setStatus(VoiceBar.STARTING);
+        }
+    }
+
+    private void resumeOfflineStart(OfflineStart start) {
+        if (offlineStart != start) {
+            return;
+        }
+        forgetOfflineStart();
+        if (recording || processing || start.editorSession != editorSession || !shouldAllowVoiceCapture()) {
+            return;
+        }
+        // What it was asked for as: the caller has put these back if it had to wait.
+        pendingStartPreset = start.preset;
+        recordingSpeech = start.speech;
+        translationCapture = start.translation;
+        translationTargetLanguage = start.targetLanguage;
+        creationCapture = start.creation;
+        instructionCapture = start.instruction;
+        instructionSourceText = start.instructionSource;
+        startOfflineRecordingNow(start.provider);
+        pendingStartPreset = null;
+        if (!recording) {
+            translationCapture = false;
+            translationTargetLanguage = "";
+            creationCapture = false;
+            instructionCapture = false;
+            instructionSourceText = "";
+        }
+    }
+
+    private void startOfflineRecordingNow(String provider) {
         if (voiceCallOwnsMicrophone()) {
             setStatus("Call active - voice typing is unavailable");
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             setStatus("Open settings and grant microphone permission.");
-            return;
-        }
-        if (!cloudRecorder.awaitReleased(700)) {
-            // A cancelled press still has it: never two recorders on one microphone.
-            setStatus("Microphone is busy. Try again.");
             return;
         }
         int minBuffer = AudioRecord.getMinBufferSize(
@@ -7223,7 +7427,6 @@ public class VoiceFlowKeyboardService extends InputMethodService {
             recordingMayRemember = canRememberFromThisField();
             offlineRecordingSession = true;
             offlineRecordingProvider = provider;
-            discardPendingRetry();
             freezeRecordingTarget();
             setKeyboardLocked(true);
             showCaptureRecordingState();
@@ -7257,6 +7460,8 @@ public class VoiceFlowKeyboardService extends InputMethodService {
             finishProcessingState("No audio captured.");
             return;
         }
+        // As for a cloud recording: an earlier dictation that failed goes only now.
+        discardPendingRetry();
         processing = true;
         setKeyboardLocked(true);
         showCaptureProcessingState();
@@ -7654,6 +7859,9 @@ public class VoiceFlowKeyboardService extends InputMethodService {
 
     private void stopCloudRecorderOnly() {
         cloudRecorder.cancel();
+        cancelTouch = CancelTouch.NONE;
+        deleteTempFile(heldAudio);
+        heldAudio = null;
         recording = false;
         offlineRecordingSession = false;
         offlineRecordingProvider = Prefs.PROVIDER_OFFLINE_VOSK;
@@ -7688,6 +7896,12 @@ public class VoiceFlowKeyboardService extends InputMethodService {
     private void finishProcessingState(String status) {
         DictationActivity.report(false, System.currentTimeMillis());
         stopStatusSpinner();
+        if (cloudRecorder.active() && !cloudRecorder.provisional()) {
+            // The bar is about to lose its Stop: the microphone is never left on without one.
+            cloudRecorder.cancel();
+        }
+        deleteTempFile(heldAudio);
+        heldAudio = null;
         recording = false;
         processing = false;
         captureStarting = false;
@@ -8111,6 +8325,10 @@ public class VoiceFlowKeyboardService extends InputMethodService {
             return;
         }
         boolean usable = enabled && !active;
+        if (!usable && !active) {
+            // A disabled button hears nothing of the finger leaving it.
+            discardPress();
+        }
         micButton.setEnabled(usable || active);
         if (dictateButton != null) {
             dictateButton.setEnabled(usable || active);

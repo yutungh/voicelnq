@@ -9,7 +9,6 @@ import android.os.SystemClock;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -23,7 +22,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * on the press ({@link #begin}) and is provisional until the tap is complete
  * ({@link #commit}); a press that is dragged off or taken away is {@link #cancel}led and
  * leaves nothing behind. {@link #finishWithTail} keeps listening for {@link #TAIL_MS}, so
- * the last syllable is in the file.
+ * the last syllable is in the file. A press that nothing ends closes itself after
+ * {@link #PRESS_LIMIT_MS}.
  *
  * <p>Threads: every public method is called on the main thread and returns at once, and the
  * {@link Listener} is called there. The microphone and its file are touched only on one
@@ -34,13 +34,23 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * service. The interface names no Android recorder type, so the inside can be replaced.
  */
 final class CloudRecorder {
-    /** How long capture goes on after Stop. */
+    /** How long capture goes on after Stop, counted from when Stop is accepted. */
     static final long TAIL_MS = 200;
+
+    /**
+     * The longest a press may capture without becoming a tap. Every way a press ends calls
+     * it off already; this is only so that none that was missed can leave the microphone on.
+     * A long press is about half a second.
+     */
+    static final long PRESS_LIMIT_MS = 10_000;
 
     /** One opened microphone, used on the worker only. */
     interface Microphone {
-        /** Starts writing to {@code target}; capture is running when this returns. */
-        void start(File target) throws Exception;
+        /** Everything before capture, which can be slow. The microphone is not on yet. */
+        void prepare(File target) throws Exception;
+
+        /** Turns the microphone on; capture is running when this returns. */
+        void start() throws Exception;
 
         /** Finishes the file; throws when too little was captured to make one. */
         void stop() throws Exception;
@@ -85,6 +95,9 @@ final class CloudRecorder {
 
         /** After Stop, with the microphone released. Null when nothing usable was captured. */
         void onFinished(File audio);
+
+        /** A press was held for {@link #PRESS_LIMIT_MS}: it is called off and nothing is kept. */
+        void onExpired();
     }
 
     /** How quickly one recording started. Numbers only. */
@@ -117,13 +130,17 @@ final class CloudRecorder {
         long releasedAt;
         boolean started;
         boolean committed;
-        boolean stopping;
         // Set on the main thread, read by the worker.
+        volatile boolean stopping;
         volatile boolean cancelled;
         // Worker.
         Microphone microphone;
         File file;
+        boolean running;
         boolean closed;
+        // Written by the worker, read on the main thread.
+        volatile float level;
+        final AtomicBoolean levelPending = new AtomicBoolean();
 
         Session(boolean touched, long pressedAt) {
             this.touched = touched;
@@ -138,8 +155,9 @@ final class CloudRecorder {
     private Session current;
     private boolean startedBefore;
     private boolean shutDown;
-    private volatile float level;
-    private final AtomicBoolean levelPending = new AtomicBoolean();
+    /** Sessions that may still hold the microphone, and what waits for the last of them. Main thread only. */
+    private int unreleased;
+    private Runnable whenReleased;
 
     CloudRecorder(Source source, Scheduler scheduler, Listener listener) {
         this.source = source;
@@ -164,8 +182,9 @@ final class CloudRecorder {
         }
         Session session = new Session(touched, pressedAt);
         current = session;
-        level = 0f;
+        unreleased++;
         scheduler.worker(() -> open(session));
+        scheduler.workerLater(() -> scheduler.main(() -> expire(session)), PRESS_LIMIT_MS);
         return true;
     }
 
@@ -195,8 +214,10 @@ final class CloudRecorder {
     }
 
     /**
-     * Ends a kept capture after {@link #TAIL_MS} more of sound, counted from when capture
-     * began if it has not yet. False when there is none, or it is already ending.
+     * Ends a kept capture {@link #TAIL_MS} from now, whatever the worker is doing meanwhile.
+     * A microphone that is not on yet is never turned on: the first word was said before it
+     * could hear, so the session ends at once with nothing. One that comes on just as Stop is
+     * accepted gets what is left of the tail. False when there is none, or it is already ending.
      */
     boolean finishWithTail() {
         Session session = current;
@@ -204,12 +225,7 @@ final class CloudRecorder {
             return false;
         }
         session.stopping = true;
-        // Through the worker first: behind an opening that is still under way.
-        scheduler.worker(() -> {
-            if (!session.closed) {
-                scheduler.workerLater(() -> close(session), TAIL_MS);
-            }
-        });
+        scheduler.workerLater(() -> close(session), TAIL_MS);
         return true;
     }
 
@@ -234,45 +250,41 @@ final class CloudRecorder {
     /** The latest loudness, 0 to 1. Asks the worker for the next one. */
     float level() {
         Session session = current;
-        if (session != null && session.started && levelPending.compareAndSet(false, true)) {
+        if (session == null) {
+            return 0f;
+        }
+        if (session.started && session.levelPending.compareAndSet(false, true)) {
             scheduler.worker(() -> {
-                levelPending.set(false);
+                session.levelPending.set(false);
                 if (!session.closed && session.microphone != null) {
                     try {
-                        level = session.microphone.level();
+                        session.level = session.microphone.level();
                     } catch (RuntimeException ignored) {
                         // Only the waveform: keep the last level.
                     }
                 }
             });
         }
-        return level;
+        return session.level;
     }
 
     /**
-     * Waits until a cancelled session has let go of the microphone, before another recorder
-     * opens it. False when it has not within {@code timeoutMs}, or a session is in progress.
+     * Runs {@code task} once no session holds the microphone, so another recorder can open it:
+     * now when none does, else on the main thread when the last one has let go. Only the latest
+     * task waits.
      */
-    boolean awaitReleased(long timeoutMs) {
-        if (current != null) {
-            return false;
-        }
-        if (shutDown) {
-            return true;
-        }
-        CountDownLatch released = new CountDownLatch(1);
-        scheduler.worker(released::countDown);
-        try {
-            return released.await(timeoutMs, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
+    void whenReleased(Runnable task) {
+        if (unreleased == 0) {
+            task.run();
+        } else {
+            whenReleased = task;
         }
     }
 
     /** Cancels and ends the worker. No listener call follows. */
     void shutdown() {
         cancel();
+        whenReleased = null;
         if (!shutDown) {
             shutDown = true;
             scheduler.shutdown();
@@ -282,13 +294,14 @@ final class CloudRecorder {
     // ------------------------------------------------------------------ worker
 
     private void open(Session session) {
-        if (session.cancelled) {
-            return;
-        }
         try {
-            session.file = source.createFile();
-            session.microphone = source.openMicrophone();
-            session.microphone.start(session.file);
+            if (!prepared(session)) {
+                // Called off, or stopped, before the microphone was on: it stays off.
+                close(session);
+                return;
+            }
+            session.microphone.start();
+            session.running = true;
         } catch (Exception error) {
             session.closed = true;
             releaseMicrophone(session);
@@ -298,6 +311,27 @@ final class CloudRecorder {
         }
         long startedAt = scheduler.now();
         scheduler.main(() -> started(session, startedAt));
+    }
+
+    /** Each step can be slow, so each asks again whether the session is still wanted. */
+    private boolean prepared(Session session) throws Exception {
+        if (unwanted(session)) {
+            return false;
+        }
+        session.file = source.createFile();
+        if (unwanted(session)) {
+            return false;
+        }
+        session.microphone = source.openMicrophone();
+        if (unwanted(session)) {
+            return false;
+        }
+        session.microphone.prepare(session.file);
+        return !unwanted(session);
+    }
+
+    private static boolean unwanted(Session session) {
+        return session.cancelled || session.stopping;
     }
 
     /** Releases the microphone once, whoever asks first, and keeps the file only for a finished session. */
@@ -311,15 +345,15 @@ final class CloudRecorder {
         }
         session.closed = true;
         boolean usable = false;
-        if (session.microphone != null) {
+        if (session.running) {
             try {
                 session.microphone.stop();
                 usable = true;
             } catch (Exception ignored) {
                 // Too short to make a file: discarded below.
             }
-            releaseMicrophone(session);
         }
+        releaseMicrophone(session);
         boolean keep = usable && !session.cancelled && session.file.length() > 0;
         if (!keep) {
             discard(session.file);
@@ -371,19 +405,37 @@ final class CloudRecorder {
     }
 
     private void failed(Session session, Exception error) {
-        if (session != current) {
-            return;
+        unreleased--;
+        if (session == current) {
+            current = null;
+            listener.onFailed(error, session.committed);
         }
-        current = null;
-        listener.onFailed(error, session.committed);
+        runWhenReleased();
     }
 
     private void finished(Session session, File audio) {
-        if (session != current) {
-            return; // cancelled: that close discards the file
+        unreleased--;
+        // Otherwise it was cancelled meanwhile, and that close discards the file.
+        if (session == current) {
+            current = null;
+            listener.onFinished(audio);
         }
-        current = null;
-        listener.onFinished(audio);
+        runWhenReleased();
+    }
+
+    private void runWhenReleased() {
+        Runnable task = whenReleased;
+        if (unreleased == 0 && task != null) {
+            whenReleased = null;
+            task.run();
+        }
+    }
+
+    private void expire(Session session) {
+        if (session == current && !session.committed) {
+            cancel();
+            listener.onExpired();
+        }
     }
 
     // --------------------------------------------------------------- the phone
@@ -415,7 +467,7 @@ final class CloudRecorder {
         }
 
         @Override
-        public void start(File target) throws IOException {
+        public void prepare(File target) throws IOException {
             recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
             recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
@@ -423,6 +475,10 @@ final class CloudRecorder {
             recorder.setAudioSamplingRate(44100);
             recorder.setOutputFile(target.getAbsolutePath());
             recorder.prepare();
+        }
+
+        @Override
+        public void start() {
             recorder.start();
         }
 

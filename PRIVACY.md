@@ -10,7 +10,7 @@ As an Android keyboard, the app may receive text typed through the keyboard and 
 
 With microphone permission, the app can record audio while the microphone button is active.
 
-For a dictation that goes to a cloud speech model, the microphone opens the moment a finger touches Dictate, so the first words are not lost, and never before. If the touch does not become a tap (the finger slides off, or the field changes), the microphone closes and that sound is deleted on the phone; nothing is sent. After Stop, the microphone stays on for 0.2 seconds, so the last word is not cut off. The keyboard shows that it is listening until then, and Cancel still discards the recording.
+For a dictation that goes to a cloud speech model, the microphone opens the moment a finger touches Dictate, so the first words are not lost, and never before. If the touch does not become a tap (the finger slides off, the field changes, or it stays for 10 seconds), the microphone closes and that sound is deleted on the phone; nothing is sent. After Stop, the microphone stays on for 0.2 seconds, so the last word is not cut off. The keyboard shows that it is listening until then, and Cancel still discards the recording.
 
 ## What Is Sent To External Services
 
