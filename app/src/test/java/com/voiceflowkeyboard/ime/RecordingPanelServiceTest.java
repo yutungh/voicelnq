@@ -395,6 +395,12 @@ public class RecordingPanelServiceTest {
     @Test public void stopWithNoAudioBringsTheKeysBack() {
         tap("Dictate");
         tap("Stop and insert");
+        // The microphone stays on for a moment after Stop.
+        long until = System.currentTimeMillis() + 10_000;
+        while (field("recording") && System.currentTimeMillis() < until) {
+            SystemClock.sleep(20);
+            idle();
+        }
         assertFalse(field("recording"));
         assertFalse(field("processing"));
         assertKeysBack();

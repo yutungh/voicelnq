@@ -10,6 +10,8 @@ As an Android keyboard, the app may receive text typed through the keyboard and 
 
 With microphone permission, the app can record audio while the microphone button is active.
 
+For a dictation that goes to a cloud speech model, the microphone opens the moment a finger touches Dictate, so the first words are not lost, and never before. If the touch does not become a tap (the finger slides off, or the field changes), the microphone closes and that sound is deleted on the phone; nothing is sent. After Stop, the microphone stays on for 0.2 seconds, so the last word is not cut off. The keyboard shows that it is listening until then, and Cancel still discards the recording.
+
 ## What Is Sent To External Services
 
 The app does not send typed keystrokes to a server for normal keyboard typing.
@@ -35,6 +37,15 @@ When offline Vosk or offline Parakeet transcription is selected:
 - transcript cleanup may still send text to a cloud transform provider if cleanup is enabled.
 
 If a cloud transcription provider is selected but the phone has no validated internet connection, the app falls back to an installed offline model. It uses offline Parakeet first when available, then offline Vosk. In that case, the recorded audio is not sent to the cloud for transcription.
+
+### Status Report
+
+A phone sends a status report only if you enrolled it with a word lists sync gateway (`sync/`), a server you or someone you trust runs. Nothing else receives it. It holds the app version, the Android version, the user and device name, the state of the word lists, app updates and Chinese engine, and totals for the installed version:
+
+- dictations, update errors, and tidy-ups that were retried or not used,
+- for dictations sent to a cloud speech model, how quickly the microphone started: how many recordings fell into each of eight fixed delay ranges, how many started only after the finger had left, the longest delay, how many were the first since the keyboard started, how often the microphone could not be started, and how many touches on Dictate were called off.
+
+It never holds dictated text, audio, sound levels, the app you dictated into, or a list of single dictations with their times.
 
 ## API Keys
 

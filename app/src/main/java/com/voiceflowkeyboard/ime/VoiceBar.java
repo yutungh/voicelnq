@@ -12,6 +12,8 @@ final class VoiceBar {
     static final long MESSAGE_MS = 4_000L;
     /** Below this width the bar's buttons drop their words and keep their icons. */
     static final int COMPACT_WIDTH_DP = 380;
+    /** In place of "Listening" until the microphone is running. */
+    static final String STARTING = "Starting";
 
     enum Mode {
         /** Style chip, Dictate, History and the overflow menu. */
@@ -20,7 +22,7 @@ final class VoiceBar {
         SUGGESTIONS,
         /** Pinyin candidates: the whole width, nothing else. */
         CANDIDATES,
-        /** Red dot, "Listening", the waveform, the timer, Cancel and Stop. */
+        /** Red dot, "Starting" then "Listening", the waveform, the timer, Cancel and Stop. */
         LISTENING,
         /** "Transcribing", then "Tidying up", always in words. */
         WORKING,
