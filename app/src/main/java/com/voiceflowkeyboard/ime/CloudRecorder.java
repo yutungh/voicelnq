@@ -116,6 +116,8 @@ final class CloudRecorder {
         final long pressedAt;
         /** When the finger left; 0 while it is there. */
         long releasedAt;
+        /** When capture began; 0 until that is reported. */
+        long startedAt;
         boolean stopping;
         /** Decides once between the worker turning the microphone on and Stop or Cancel: the first wins. */
         final AtomicReference<Start> start = new AtomicReference<>(Start.OPENING);
@@ -178,11 +180,16 @@ final class CloudRecorder {
         return true;
     }
 
-    /** The finger that began it left at {@code at}: only for {@link Timings#afterRelease}. */
-    void fingerLeft(long at) {
-        if (current != null) {
-            current.releasedAt = at;
+    /**
+     * The finger that began it left at {@code at}: only for {@link Timings#afterRelease}. True when
+     * that was before a start already reported without it, so the caller counts it now.
+     */
+    boolean fingerLeft(long at) {
+        if (current == null) {
+            return false;
         }
+        current.releasedAt = at;
+        return current.startedAt > at;
     }
 
     /** Ends the session at any point, the tail included: microphone released, file discarded. */
@@ -360,6 +367,7 @@ final class CloudRecorder {
         if (session != current) {
             return;
         }
+        session.startedAt = startedAt;
         boolean first = !startedBefore;
         startedBefore = true;
         listener.onRecording(new Timings(session.touched,

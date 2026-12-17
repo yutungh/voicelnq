@@ -491,6 +491,7 @@ public class VoiceFlowKeyboardService extends InputMethodService {
         stopRecorderSilently();
         cloudRecorder.shutdown();
         SpeechCancel inFlight = speechCancel;
+        speechCancel = null; // a result already waiting finds nothing to claim
         if (inFlight != null) {
             inFlight.cancel();
         }
@@ -6305,7 +6306,9 @@ public class VoiceFlowKeyboardService extends InputMethodService {
             abandonDictation();
         } else if (lifted) {
             dictationTouch = null;
-            cloudRecorder.fingerLeft(event.getEventTime());
+            if (cloudRecorder.fingerLeft(event.getEventTime())) {
+                recordEvidence(evidence -> evidence.captureAfterRelease++);
+            }
         }
     }
 
@@ -7002,7 +7005,7 @@ public class VoiceFlowKeyboardService extends InputMethodService {
 
     /** On the main thread: true once, for an operation that was not cancelled. */
     private boolean claim(SpeechCancel cancel) {
-        if (speechCancel != cancel) {
+        if (speechCancel != cancel || (cancel != null && cancel.isCancelled())) {
             return false;
         }
         speechCancel = null;
@@ -7203,6 +7206,7 @@ public class VoiceFlowKeyboardService extends InputMethodService {
 
     private void stopOfflineRecordingAndTranscribe() {
         File pcm = currentPcmFile;
+        String providerForThisRecording = offlineRecordingProvider; // stopping resets it
         stopOfflineRecorderOnly();
         if (pcm == null || !pcm.exists() || pcm.length() == 0) {
             finishProcessingState("No audio captured.");
@@ -7218,7 +7222,6 @@ public class VoiceFlowKeyboardService extends InputMethodService {
                 : instructionCapture ? "Transcribing instruction" : translationCapture ? "Transcribing for translation" : "Transcribing");
         String presetForThisRecording = choice.preset;
         int expressionForThisRecording = choice.expression;
-        String providerForThisRecording = offlineRecordingProvider;
         boolean creationForThisRecording = creationCapture;
         boolean instructionForThisRecording = instructionCapture;
         String sourceForThisInstruction = instructionSourceText;
@@ -7729,7 +7732,7 @@ public class VoiceFlowKeyboardService extends InputMethodService {
         }
     }
 
-    private String transcribeOfflinePcm(String provider, File pcm) throws Exception {
+    String transcribeOfflinePcm(String provider, File pcm) throws Exception {
         if (Prefs.PROVIDER_OFFLINE_PARAKEET.equals(provider)) {
             return OfflineParakeetClient.transcribePcm(this, pcm);
         }

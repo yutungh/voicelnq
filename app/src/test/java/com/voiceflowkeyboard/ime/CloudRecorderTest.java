@@ -78,10 +78,27 @@ public class CloudRecorderTest {
         pressed = phone.now;
         phone.startTakes = 250;
         recorder.begin(true, pressed);
-        recorder.fingerLeft(pressed + 80);
+        assertFalse("its start will say so", recorder.fingerLeft(pressed + 80));
         phone.settle();
         assertEquals(250, timings.delayMs);
         assertTrue(timings.afterRelease);
+        recorder.cancel();
+        assertFalse("nothing to count", recorder.fingerLeft(pressed + 80));
+    }
+
+    /** The main thread was busy: the recording is reported first, and only then that the finger had left. */
+    @Test public void aFingerThatLeftBeforeTheStartIsLateHoweverLateThatIsHeard() {
+        long pressed = phone.now;
+        phone.startTakes = 250;
+        recorder.begin(true, pressed);
+        phone.settle();
+        assertFalse("not known yet", timings.afterRelease);
+        assertTrue(recorder.fingerLeft(pressed + 80));
+        recorder.cancel();
+        pressed = phone.now;
+        recorder.begin(true, pressed);
+        phone.settle();
+        assertFalse("it left after the start", recorder.fingerLeft(pressed + 300));
     }
 
     @Test public void onlyTheFirstRecordingIsTheFirst() {

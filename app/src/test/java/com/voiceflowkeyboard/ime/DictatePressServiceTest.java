@@ -79,6 +79,8 @@ public class DictatePressServiceTest {
     public static class TestService extends VoiceFlowKeyboardService {
         BaseInputConnection connection;
         EditorInfo editor;
+        /** Who transcribed the last offline recording. */
+        volatile String offlineProvider;
         /** For each haptic, whether the microphone was open. */
         final List<String> haptics = new ArrayList<>();
 
@@ -86,6 +88,10 @@ public class DictatePressServiceTest {
         @Override public EditorInfo getCurrentInputEditorInfo() { return editor; }
         @Override CloudRecorder createCloudRecorder(CloudRecorder.Listener listener) {
             return new CloudRecorder(phone, phone, listener);
+        }
+        @Override String transcribeOfflinePcm(String provider, java.io.File pcm) {
+            offlineProvider = provider;
+            return "Hello there";
         }
         @Override void haptic(View view) {
             haptics.add(phone.open() ? "open" : "closed");
@@ -847,6 +853,20 @@ public class DictatePressServiceTest {
         call("cancelRecording");
     }
 
+    @Test public void anOfflineRecordingIsTranscribedByTheProviderItWasMadeFor() throws IOException {
+        for (String provider : new String[] {Prefs.PROVIDER_OFFLINE_PARAKEET, Prefs.PROVIDER_OFFLINE_VOSK}) {
+            java.io.File sound = java.io.File.createTempFile("offline", ".pcm");
+            java.nio.file.Files.write(sound.toPath(), new byte[] {1, 2});
+            ReflectionHelpers.setField(service, "recording", true);
+            ReflectionHelpers.setField(service, "offlineRecordingSession", true);
+            ReflectionHelpers.setField(service, "offlineRecordingProvider", provider);
+            ReflectionHelpers.setField(service, "currentPcmFile", sound);
+            call("stopOfflineRecordingAndTranscribe");
+            untilReady();
+            assertEquals(provider, service.offlineProvider);
+        }
+    }
+
     private void startOffline() {
         ReflectionHelpers.callInstanceMethod(service, "startOfflineRecordingNow",
                 ClassParameter.from(String.class, "Recording offline"),
@@ -1215,6 +1235,23 @@ public class DictatePressServiceTest {
         assertFalse(phone.files.get(0).exists());
     }
 
+    @Test public void aResultStillWaitingWhenTheKeyboardIsDestroyedGoesNowhere() {
+        holdWorker();
+        startRecording();
+        stop();
+        endOfTail();
+        SpeechCancel operation = get("speechCancel");
+        tidiedUp(operation);
+        destroyed = true;
+        controller.destroy();
+        assertTrue(operation.isCancelled());
+        assertNull(get("speechCancel"));
+        idle();
+        assertEquals("", service.connection.getTextBeforeCursor(50, 0).toString());
+        assertTrue(Prefs.transcriptHistory(service).isEmpty());
+        assertFalse(((ClipboardManager) service.getSystemService(Context.CLIPBOARD_SERVICE)).hasPrimaryClip());
+    }
+
     // ------------------------------------------------------------------- the counts
 
     @Test public void touchesAreCountedAsTotals() {
@@ -1229,10 +1266,11 @@ public class DictatePressServiceTest {
         call("cancelRecording");
         settle();
         layOut();
+        phone.now = SystemClock.uptimeMillis();
         phone.startTakes = 120;
         down(dictate());
         settle();
-        up();
+        up(); // before the start by its own time, though heard after it
         call("cancelRecording");
         dictate().performClick(); // no touch: no delay to count
         settle();
@@ -1249,6 +1287,7 @@ public class DictatePressServiceTest {
             evidence = evidence();
         }
         assertEquals(2, evidence.captureCount());
+        assertEquals(1, evidence.captureAfterRelease);
         assertEquals(1, evidence.captureFirstStarts);
         assertEquals(1, evidence.captureCancels);
         assertEquals(1, evidence.captureFailures);
