@@ -7298,7 +7298,8 @@ public class VoiceFlowKeyboardService extends InputMethodService {
                     normalizedTranscript,
                     targetLanguage,
                     preset,
-                    expression
+                    expression,
+                    cancel
             );
             if (result == null || result.trim().isEmpty()) {
                 throw new IllegalStateException("Translation returned no text.");
@@ -7339,7 +7340,8 @@ public class VoiceFlowKeyboardService extends InputMethodService {
                     this,
                     normalizedTranscript,
                     preset,
-                    expression
+                    expression,
+                    cancel
             );
             if (result == null || result.trim().isEmpty()) {
                 throw new IllegalStateException("Text creation returned no text.");
@@ -7381,7 +7383,8 @@ public class VoiceFlowKeyboardService extends InputMethodService {
             String result = TransformClient.applyInstruction(
                     this,
                     instructionSource,
-                    normalizedTranscript
+                    normalizedTranscript,
+                    cancel
             );
             deliver(cancel, () -> {
                 // A voice edit rewrites the whole field, so it goes only into the
@@ -7409,7 +7412,7 @@ public class VoiceFlowKeyboardService extends InputMethodService {
         if (shouldTransform(preset)) {
             postStatusSpinner(cancel, "Tidying up: " + labelForPreset(preset));
             try {
-                outcome = TransformClient.transformChecked(this, spoken, preset, expression, tidyWords);
+                outcome = TransformClient.transformChecked(this, spoken, preset, expression, tidyWords, cancel);
                 chosen = outcome.text;
                 if (outcome.fellBack()) {
                     finalStatus = "Kept your words - mixed languages, tidy-up held back";

@@ -5,8 +5,8 @@ import java.util.List;
 import java.util.concurrent.CancellationException;
 
 /**
- * 0.9.3: cancels one dictation's speech request, its fallback included. A cancel stops the
- * Soniox poll at once and disconnects any request in flight; the result, if one still
+ * 0.9.3: cancels one dictation: its speech request, the fallback and the tidy-up after them. A
+ * cancel stops the Soniox poll at once and disconnects any request in flight; the result, if one still
  * arrives, is never inserted (the caller checks {@link #isCancelled()} before delivering).
  */
 final class SpeechCancel {

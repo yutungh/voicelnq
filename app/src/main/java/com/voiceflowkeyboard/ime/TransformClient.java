@@ -95,13 +95,19 @@ final class TransformClient {
      */
     static Outcome transformChecked(Context context, String transcript, String preset, int expression,
                                     TidyWords.Block words) throws Exception {
+        return transformChecked(context, transcript, preset, expression, words, null);
+    }
+
+    /** {@code cancel} stops every request of it, the strict retry included; null when nothing can. */
+    static Outcome transformChecked(Context context, String transcript, String preset, int expression,
+                                    TidyWords.Block words, SpeechCancel cancel) throws Exception {
         boolean fun = Prefs.isFunVoiceStyle(preset);
         TidyWords.Block block = cleanupWords(context, preset, words);
         return checkedTransform(
                 transcript,
                 fun,
                 block.words,
-                strict -> transformOnce(context, transcript, preset, expression, strict, block.text)
+                strict -> transformOnce(context, transcript, preset, expression, strict, block.text, cancel)
         );
     }
 
@@ -156,30 +162,32 @@ final class TransformClient {
             String preset,
             int expression,
             boolean strictLanguage,
-            String tidyWords
+            String tidyWords,
+            SpeechCancel cancel
     ) throws Exception {
         ModelAvailabilityPolicy.Slot slot = Prefs.transformModelSlotForPreset(context, preset);
         return ModelAvailability.callWithFallback(context, slot, model -> {
             if (Prefs.PROVIDER_ANTHROPIC.equals(slot.provider)) {
                 return AnthropicClient.transformWith(context, model, transcript, preset, expression, strictLanguage,
-                        tidyWords);
+                        tidyWords, cancel);
             }
             if (Prefs.PROVIDER_XAI.equals(slot.provider)) {
                 return XAiClient.transformWith(context, model, transcript, preset, expression, strictLanguage,
-                        tidyWords);
+                        tidyWords, cancel);
             }
             return OpenAiClient.transformWith(context, model, transcript, preset, expression, strictLanguage,
-                    tidyWords);
+                    tidyWords, cancel);
         });
     }
 
-    static String applyInstruction(Context context, String sourceText, String instruction) throws Exception {
-        return applyWithTransformModel(context, sourceText, instruction, INSTRUCTION_PROMPT);
+    static String applyInstruction(Context context, String sourceText, String instruction, SpeechCancel cancel)
+            throws Exception {
+        return applyWithTransformModel(context, sourceText, instruction, INSTRUCTION_PROMPT, cancel);
     }
 
     static String correctSpellingOnly(Context context, String sourceText) throws Exception {
         String instruction = "Correct all spelling mistakes in the source under the spelling-only constraints.";
-        String result = applyWithTransformModel(context, sourceText, instruction, SPELLING_ONLY_PROMPT);
+        String result = applyWithTransformModel(context, sourceText, instruction, SPELLING_ONLY_PROMPT, null);
         return SpellingOnlyGuard.requireSafe(sourceText, result);
     }
 
@@ -188,27 +196,33 @@ final class TransformClient {
             Context context,
             String sourceText,
             String instruction,
-            String prompt
+            String prompt,
+            SpeechCancel cancel
     ) throws Exception {
         ModelAvailabilityPolicy.Slot slot = Prefs.transformModelSlot(context);
         return ModelAvailability.callWithFallback(context, slot, model -> {
             if (Prefs.PROVIDER_ANTHROPIC.equals(slot.provider)) {
-                return AnthropicClient.applyInstructionWith(context, model, sourceText, instruction, prompt);
+                return AnthropicClient.applyInstructionWith(context, model, sourceText, instruction, prompt, cancel);
             }
             if (Prefs.PROVIDER_XAI.equals(slot.provider)) {
-                return XAiClient.applyInstructionWith(context, model, sourceText, instruction, prompt);
+                return XAiClient.applyInstructionWith(context, model, sourceText, instruction, prompt, cancel);
             }
-            return OpenAiClient.applyInstructionWith(context, model, sourceText, instruction, prompt);
+            return OpenAiClient.applyInstructionWith(context, model, sourceText, instruction, prompt, cancel);
         });
     }
 
     static String createText(Context context, String request, String preset, int expression) throws Exception {
+        return createText(context, request, preset, expression, null);
+    }
+
+    static String createText(Context context, String request, String preset, int expression, SpeechCancel cancel)
+            throws Exception {
         String prompt = CREATION_PROMPT + "\n\n"
                 + "When the request does not specify its own audience or tone, use this selected voice style as a default:\n"
                 + Prefs.styleGuidanceForPreset(context, preset) + "\n\n"
                 + "Selected expression level: " + Prefs.expressionLabel(expression) + "\n"
                 + Prefs.expressionGuidanceForPreset(context, preset, expression);
-        return applyWithTransformModel(context, "", request, prompt);
+        return applyWithTransformModel(context, "", request, prompt, cancel);
     }
 
     static String translate(Context context, String sourceText, String targetLanguage, String preset) throws Exception {
@@ -222,6 +236,17 @@ final class TransformClient {
             String preset,
             int expression
     ) throws Exception {
+        return translate(context, sourceText, targetLanguage, preset, expression, null);
+    }
+
+    static String translate(
+            Context context,
+            String sourceText,
+            String targetLanguage,
+            String preset,
+            int expression,
+            SpeechCancel cancel
+    ) throws Exception {
         String styleName = Prefs.labelForPreset(context, preset);
         String styleGuidance = Prefs.styleGuidanceForPreset(context, preset);
         String instruction = "Create a natural, localized " + targetLanguage + " version of the source text.\n\n"
@@ -230,6 +255,6 @@ final class TransformClient {
                 + styleGuidance + "\n\n"
                 + "Selected expression level: " + Prefs.expressionLabel(expression) + "\n"
                 + Prefs.expressionGuidanceForPreset(context, preset, expression);
-        return applyWithTransformModel(context, sourceText, instruction, TRANSLATION_PROMPT);
+        return applyWithTransformModel(context, sourceText, instruction, TRANSLATION_PROMPT, cancel);
     }
 }

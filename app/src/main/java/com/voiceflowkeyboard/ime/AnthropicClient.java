@@ -9,7 +9,6 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
@@ -67,7 +66,7 @@ final class AnthropicClient {
             int expression,
             boolean strictLanguage
     ) throws Exception {
-        return transformWith(context, model, transcript, preset, expression, strictLanguage, "");
+        return transformWith(context, model, transcript, preset, expression, strictLanguage, "", null);
     }
 
     /** {@code tidyWords}: 0.8.4, the tidy-up's word list ({@link TidyWords}), in the system prompt after the style's. */
@@ -78,7 +77,8 @@ final class AnthropicClient {
             String preset,
             int expression,
             boolean strictLanguage,
-            String tidyWords
+            String tidyWords,
+            SpeechCancel cancel
     ) throws Exception {
         String prompt = TidyWords.withBlock(
                 nonEmpty(Prefs.promptForPreset(context, preset, expression), Prefs.defaultPromptForPreset(preset)),
@@ -88,7 +88,8 @@ final class AnthropicClient {
                 model,
                 prompt,
                 DictationText.transcriptInput(transcript, !Prefs.isFunVoiceStyle(preset), strictLanguage),
-                2048
+                2048,
+                cancel
         );
     }
 
@@ -98,7 +99,8 @@ final class AnthropicClient {
                 nonEmpty(Prefs.transformModel(context), Prefs.defaultTransformModel(Prefs.PROVIDER_ANTHROPIC)),
                 sourceText,
                 instruction,
-                prompt
+                prompt,
+                null
         );
     }
 
@@ -107,7 +109,8 @@ final class AnthropicClient {
             String model,
             String sourceText,
             String instruction,
-            String prompt
+            String prompt,
+            SpeechCancel cancel
     ) throws Exception {
         String input = "Editing instruction:\n" + instruction + "\n\nSource text:\n" + sourceText;
         return transformWithPrompt(
@@ -115,7 +118,8 @@ final class AnthropicClient {
                 model,
                 prompt,
                 input,
-                8192
+                8192,
+                cancel
         );
     }
 
@@ -124,7 +128,8 @@ final class AnthropicClient {
             String model,
             String prompt,
             String input,
-            int maxTokens
+            int maxTokens,
+            SpeechCancel cancel
     ) throws Exception {
         String apiKey = requiredApiKey(context);
         JSONObject body = new JSONObject()
@@ -136,7 +141,7 @@ final class AnthropicClient {
                                 .put("content", input)));
         applyModelOptions(body, model, maxTokens);
 
-        JSONObject json = new JSONObject(sendMessage(apiKey, body));
+        JSONObject json = new JSONObject(sendMessage(apiKey, body, cancel));
         JSONArray content = json.optJSONArray("content");
         StringBuilder builder = new StringBuilder();
         if (content != null) {
@@ -284,18 +289,13 @@ final class AnthropicClient {
         return false;
     }
 
-    private static String sendMessage(String apiKey, JSONObject body) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(MESSAGES_URL).openConnection();
-        connection.setRequestMethod("POST");
-        connection.setDoOutput(true);
-        connection.setConnectTimeout(30000);
-        connection.setReadTimeout(120000);
+    private static String sendMessage(String apiKey, JSONObject body, SpeechCancel cancel) throws IOException {
+        HttpURLConnection connection = ModelRequest.post(MESSAGES_URL);
         applyHeaders(connection, apiKey);
         connection.setRequestProperty("Content-Type", "application/json");
-        try (OutputStream out = connection.getOutputStream()) {
-            out.write(body.toString().getBytes(StandardCharsets.UTF_8));
-        }
-        return readResponse(connection, "Claude transform");
+        return ModelRequest.send(connection, cancel,
+                out -> out.write(body.toString().getBytes(StandardCharsets.UTF_8)),
+                answered -> readResponse(answered, "Claude transform"));
     }
 
     private static void applyHeaders(HttpURLConnection connection, String apiKey) {

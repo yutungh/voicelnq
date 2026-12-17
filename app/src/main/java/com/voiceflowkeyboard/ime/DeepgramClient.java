@@ -12,10 +12,8 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URLEncoder;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,12 +33,14 @@ final class DeepgramClient {
                 context,
                 nonEmpty(Prefs.transcriptionModel(context), Prefs.defaultTranscriptionModel(Prefs.PROVIDER_DEEPGRAM)),
                 audioFile,
-                language
+                language,
+                null
         );
     }
 
     /** Same as {@link #transcribe}, on an explicit model. */
-    static String transcribeWith(Context context, String model, File audioFile, DictationLanguage language) throws Exception {
+    static String transcribeWith(Context context, String model, File audioFile, DictationLanguage language,
+                                 SpeechCancel cancel) throws Exception {
         String apiKey = requiredApiKey(context);
         String url = LISTEN_URL
                 + "?model=" + URLEncoder.encode(model, "UTF-8")
@@ -53,23 +53,20 @@ final class DeepgramClient {
         if (!deepgramLanguage.isEmpty()) {
             url += "&language=" + URLEncoder.encode(deepgramLanguage, "UTF-8");
         }
-        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
-        connection.setRequestMethod("POST");
-        connection.setDoOutput(true);
-        connection.setConnectTimeout(30000);
-        connection.setReadTimeout(120000);
+        HttpURLConnection connection = ModelRequest.post(url);
         connection.setRequestProperty("Authorization", "Token " + apiKey);
         connection.setRequestProperty("Content-Type", "audio/mp4");
-        try (OutputStream out = connection.getOutputStream();
-             InputStream in = new BufferedInputStream(new FileInputStream(audioFile))) {
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
+        String response = ModelRequest.send(connection, cancel, out -> {
+            try (InputStream in = new BufferedInputStream(new FileInputStream(audioFile))) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, read);
+                }
             }
-        }
+        }, DeepgramClient::readResponse);
 
-        JSONObject json = new JSONObject(readResponse(connection));
+        JSONObject json = new JSONObject(response);
         JSONObject results = json.optJSONObject("results");
         JSONArray channels = results == null ? null : results.optJSONArray("channels");
         if (channels != null && channels.length() > 0) {

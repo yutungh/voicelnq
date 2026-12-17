@@ -36,17 +36,18 @@ final class TranscriptionClient {
             return SonioxClient.transcribe(context, slot.model, audioFile, language, words, cancel);
         }
         if (Prefs.PROVIDER_XAI.equals(slot.provider)) {
-            return XAiClient.transcribe(context, audioFile);
+            return XAiClient.transcribe(context, audioFile, cancel);
         }
         if (Prefs.PROVIDER_DEEPGRAM.equals(slot.provider)) {
             return ModelAvailability.callWithFallback(context, slot,
-                    model -> DeepgramClient.transcribeWith(context, model, audioFile, language));
+                    model -> DeepgramClient.transcribeWith(context, model, audioFile, language, cancel));
         }
         if (Prefs.PROVIDER_OPENAI.equals(slot.provider)) {
             return ModelAvailability.callWithFallback(context, slot,
-                    model -> OpenAiClient.transcribeWith(context, model, audioFile, language, words));
+                    model -> OpenAiClient.transcribeWith(context, model, audioFile, language, words, cancel));
         }
-        return OpenAiClient.transcribeWith(context, OpenAiClient.configuredTranscriptionModel(context), audioFile, language, words);
+        return OpenAiClient.transcribeWith(context, OpenAiClient.configuredTranscriptionModel(context), audioFile, language, words,
+                cancel);
     }
 
     /**
@@ -68,13 +69,13 @@ final class TranscriptionClient {
             return SonioxClient.transcribe(context, model, audioFile, language, words, cancel);
         }
         if (Prefs.PROVIDER_XAI.equals(choice.provider)) {
-            return XAiClient.transcribe(context, audioFile);
+            return XAiClient.transcribe(context, audioFile, cancel);
         }
         if (Prefs.PROVIDER_DEEPGRAM.equals(choice.provider)) {
-            return DeepgramClient.transcribeWith(context, model, audioFile, language);
+            return DeepgramClient.transcribeWith(context, model, audioFile, language, cancel);
         }
         if (Prefs.PROVIDER_OPENAI.equals(choice.provider)) {
-            return OpenAiClient.transcribeWith(context, model, audioFile, language, words);
+            return OpenAiClient.transcribeWith(context, model, audioFile, language, words, cancel);
         }
         throw new IllegalStateException(Prefs.providerLabel(choice.provider) + " can't transcribe a recording here.");
     }

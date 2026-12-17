@@ -341,7 +341,10 @@ final class SonioxClient {
             if (body != null) {
                 connection.setDoOutput(true);
                 connection.setRequestProperty("Content-Type", body.contentType());
-                try (OutputStream out = connection.getOutputStream()) {
+                try (OutputStream out = connection.getOutputStream()) { // connects
+                    if (cancel != null) {
+                        cancel.throwIfCancelled();
+                    }
                     body.writeTo(out);
                 }
             }

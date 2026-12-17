@@ -1080,6 +1080,42 @@ public class DictatePressServiceTest {
         }
     }
 
+    @Test public void cancelStopsTheTidyUpRequestAndTheNextDictationDoesNotWaitForIt() {
+        ModelRequest.Opener real = ModelRequest.opener;
+        FakeProvider provider = new FakeProvider();
+        ModelRequest.opener = provider;
+        try {
+            withKey();
+            provider.whileAnswering = request -> {
+                if (provider.requests.size() == 2) request.neverAnswer();
+            };
+            startRecording();
+            stop();
+            endOfTail();
+            layOut();
+            long until = System.currentTimeMillis() + 10_000;
+            while (provider.requests.size() < 2 && System.currentTimeMillis() < until) {
+                SystemClock.sleep(20);
+                idle();
+            }
+            assertEquals("the speech, then the tidy-up", 2, provider.requests.size());
+            tap(get("workingCancelButton"));
+            assertTrue(provider.requests.get(1).disconnected);
+            assertEquals("Canceled - nothing inserted", get("barMessage"));
+            assertNothingAnywhere();
+            long cancelled = System.currentTimeMillis();
+            startRecording();
+            stop();
+            endOfTail();
+            untilReady();
+            assertEquals("Hello there", service.connection.getTextBeforeCursor(50, 0).toString());
+            assertEquals(4, provider.requests.size());
+            assertTrue("it did not wait", System.currentTimeMillis() - cancelled < 10_000);
+        } finally {
+            ModelRequest.opener = real;
+        }
+    }
+
     /** The end of a dictation's tidy-up, as its worker reports it. */
     private void tidiedUp(SpeechCancel operation) {
         ReflectionHelpers.callInstanceMethod(service, "processTranscribedCapture",
