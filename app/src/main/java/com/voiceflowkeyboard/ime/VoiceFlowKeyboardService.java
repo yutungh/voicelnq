@@ -1187,6 +1187,7 @@ public class VoiceFlowKeyboardService extends InputMethodService {
                 cancelRecording();
             }
         });
+        actsOnLift(cancelRecordingButton);
         listeningBar.addView(cancelRecordingButton);
         stopButton = tonalPill(compactBar ? "" : "Stop", R.drawable.ph_stop_fill, 40);
         stopButton.setContentDescription("Stop and insert");
@@ -1218,6 +1219,7 @@ public class VoiceFlowKeyboardService extends InputMethodService {
             haptic(v);
             cancelSpeechRequest();
         });
+        actsOnLift(workingCancelButton);
         workingCancelButton.setVisibility(View.GONE);
         workingBar.addView(workingCancelButton);
         barHost.addView(workingBar, barParams());
@@ -6147,6 +6149,43 @@ public class VoiceFlowKeyboardService extends InputMethodService {
     }
 
     /**
+     * Makes {@code button}'s click happen as the finger lifts on it. Android posts a click, so
+     * the end of a recording or a finished result already waiting would go before a Cancel.
+     */
+    @SuppressLint("ClickableViewAccessibility") // an accessibility click goes to the click listener
+    private void actsOnLift(View button) {
+        int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        // As Android decides on a click: leaving the button ends it, also when the finger returns.
+        boolean[] on = new boolean[1];
+        button.setOnTouchListener((view, event) -> {
+            int action = event.getActionMasked();
+            boolean inside = event.getX() >= -slop && event.getX() < view.getWidth() + slop
+                    && event.getY() >= -slop && event.getY() < view.getHeight() + slop;
+            on[0] = action == MotionEvent.ACTION_DOWN
+                    || on[0] && inside && action != MotionEvent.ACTION_CANCEL && !takenAway(event);
+            if (action != MotionEvent.ACTION_UP) {
+                return false;
+            }
+            // Ends the pressed look, without a click of its own.
+            MotionEvent over = MotionEvent.obtain(event);
+            over.setAction(MotionEvent.ACTION_CANCEL);
+            view.onTouchEvent(over);
+            over.recycle();
+            if (on[0]) {
+                on[0] = false;
+                view.performClick();
+            }
+            return true;
+        });
+    }
+
+    /** The system took back a finger that looks like it lifted. */
+    private static boolean takenAway(MotionEvent event) {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
+    }
+
+    /**
      * Starts a dictation, and never stops one. With {@code touched}, only one that can start
      * right now, and otherwise nothing happens.
      */
@@ -6259,9 +6298,7 @@ public class VoiceFlowKeyboardService extends InputMethodService {
         }
         boolean lifted = action == MotionEvent.ACTION_UP
                 || action == MotionEvent.ACTION_POINTER_UP && event.getActionIndex() == index;
-        boolean taken = action == MotionEvent.ACTION_CANCEL
-                || lifted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
+        boolean taken = action == MotionEvent.ACTION_CANCEL || lifted && takenAway(event);
         int[] at = new int[2];
         root.getLocationInWindow(at);
         if (taken || !touch.bounds.contains(at[0] + (int) event.getX(index), at[1] + (int) event.getY(index))) {

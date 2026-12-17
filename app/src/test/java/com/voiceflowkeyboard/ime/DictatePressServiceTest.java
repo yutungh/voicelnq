@@ -16,6 +16,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
+import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
@@ -199,6 +200,10 @@ public class DictatePressServiceTest {
 
     /** One event of the whole gesture, {@code id} being the finger that came or went. */
     private void send(int action, int id) {
+        send(action, id, 0);
+    }
+
+    private void send(int action, int id, int flags) {
         MotionEvent.PointerProperties[] ids = new MotionEvent.PointerProperties[fingers.size()];
         MotionEvent.PointerCoords[] places = new MotionEvent.PointerCoords[fingers.size()];
         int index = 0;
@@ -219,9 +224,19 @@ public class DictatePressServiceTest {
         if (action == MotionEvent.ACTION_DOWN && one) touchedAt = SystemClock.uptimeMillis();
         MotionEvent event = MotionEvent.obtain(touchedAt, SystemClock.uptimeMillis(),
                 masked | index << MotionEvent.ACTION_POINTER_INDEX_SHIFT, n, ids, places,
-                0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+                0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, flags);
         root.dispatchTouchEvent(event);
         event.recycle();
+    }
+
+    private static MotionEvent flagged(MotionEvent event) {
+        MotionEvent.PointerProperties id = new MotionEvent.PointerProperties();
+        MotionEvent.PointerCoords place = new MotionEvent.PointerCoords();
+        event.getPointerProperties(0, id);
+        event.getPointerCoords(0, place);
+        return MotionEvent.obtain(event.getDownTime(), event.getEventTime(), event.getAction(), 1,
+                new MotionEvent.PointerProperties[] {id}, new MotionEvent.PointerCoords[] {place},
+                0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, MotionEvent.FLAG_CANCELED);
     }
 
     private void down(int id, View view) {
@@ -934,6 +949,93 @@ public class DictatePressServiceTest {
         assertNothingAnywhere();
         assertNull(get("pendingRetry"));
         startRecording();
+    }
+
+    @Test public void aCompletedCancelGoesBeforeTheEndOfTheTailAlreadyWaiting() {
+        startRecording();
+        stop();
+        settle();
+        service.haptics.clear();
+        View cancel = get("cancelRecordingButton");
+        down(cancel);
+        phone.pass(CloudRecorder.TAIL_MS);
+        phone.runWorker();
+        assertFalse("the file is finished", phone.open());
+        Handler main = new Handler(Looper.getMainLooper());
+        main.post(phone::runMain);
+        send(MotionEvent.ACTION_UP, 0);
+        fingers.clear();
+        assertFalse("before anything else runs", is("recording"));
+        idle();
+        assertNothingCaptured();
+        assertEquals("Recording canceled.", get("barMessage"));
+        assertEquals("one haptic", 1, service.haptics.size());
+        assertFalse(cancel.isPressed());
+        assertNothingAnywhere();
+        assertNull("nothing was submitted, or it would be kept for Retry", get("pendingRetry"));
+        startRecording();
+    }
+
+    @Test public void aCompletedCancelGoesBeforeAFinishedResultAlreadyWaiting() {
+        CountDownLatch worker = holdWorker();
+        startRecording();
+        stop();
+        endOfTail();
+        layOut();
+        service.haptics.clear();
+        View cancel = get("workingCancelButton");
+        down(cancel);
+        tidiedUp(get("speechCancel"));
+        send(MotionEvent.ACTION_UP, 0);
+        fingers.clear();
+        assertFalse("before anything else runs", is("processing"));
+        idle();
+        assertEquals("Canceled - nothing inserted", get("barMessage"));
+        assertEquals("one haptic", 1, service.haptics.size());
+        assertFalse(cancel.isPressed());
+        worker.countDown();
+        assertNothingAnywhere();
+    }
+
+    @Test public void onlyAFingerThatLiftsOnCancelCancels() {
+        startRecording();
+        View cancel = get("cancelRecordingButton");
+        // Off it, and back.
+        down(cancel);
+        move(0, 0, -400);
+        move(0, 0, 400);
+        up();
+        assertTrue("off and back", is("recording"));
+        // Off it only as it lifts.
+        down(cancel);
+        fingers.put(0, new float[] {fingers.get(0)[0], -400});
+        up();
+        assertTrue("off as it lifts", is("recording"));
+        // Taken away, as a whole and as it lifts.
+        down(cancel);
+        takeAway();
+        assertTrue("taken away", is("recording"));
+        down(0, cancel);
+        down(1, get("waveform"));
+        send(MotionEvent.ACTION_UP, 0, MotionEvent.FLAG_CANCELED);
+        fingers.remove(0);
+        up(1);
+        assertTrue("taken away while another finger stays", is("recording"));
+        for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            MotionEvent event = MotionEvent.obtain(0, 0, action, 5, 5, 0);
+            if (action == MotionEvent.ACTION_UP) {
+                event = flagged(event);
+            }
+            cancel.dispatchTouchEvent(event);
+            event.recycle();
+        }
+        idle();
+        assertFalse(cancel.isPressed());
+        assertStopVisible();
+        assertTrue(phone.open());
+        // An accessibility click.
+        cancel.performClick();
+        assertNothingCaptured();
     }
 
     @Test public void slidingOffCancelKeepsTheDictation() {
