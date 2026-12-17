@@ -2,6 +2,7 @@ package com.voiceflowkeyboard.ime;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
@@ -11,12 +12,14 @@ import static org.robolectric.Shadows.shadowOf;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
+import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -44,11 +47,15 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 
 /**
- * Dictate through the real service, with real touches on an attached keyboard and a
- * microphone the test moves by hand: capture starts on the touch, the tap keeps it, and
- * everything a dictation protects today still holds while the microphone opens and closes.
+ * Dictate through the real service, with touches sent to the laid-out keyboard as a window
+ * sends them, and a microphone the test moves by hand: the recording starts on the touch,
+ * sliding off cancels it, and everything a dictation protects today still holds.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, qualifiers = "w411dp-h891dp") // wide enough for the buttons' words
@@ -62,6 +69,10 @@ public class DictatePressServiceTest {
     private ActivityController<Activity> window;
     private TestService service;
     private int nextFieldId = 1;
+    private View root;
+    /** The fingers on the keyboard, by pointer id, in its coordinates. */
+    private final Map<Integer, float[]> fingers = new TreeMap<>();
+    private long touchedAt;
     private boolean destroyed;
 
     public static class TestService extends VoiceFlowKeyboardService {
@@ -90,7 +101,7 @@ public class DictatePressServiceTest {
         startField(PLAIN, 0);
         window = Robolectric.buildActivity(Activity.class).setup();
         // Attached, so a touch makes its own click, as on a phone.
-        window.get().setContentView(service.onCreateInputView());
+        rebuild();
         startField(PLAIN, 0);
     }
 
@@ -163,25 +174,97 @@ public class DictatePressServiceTest {
         return get("dictateButton");
     }
 
-    private static void touch(View view, int action, float x, float y) {
-        long at = SystemClock.uptimeMillis();
-        MotionEvent event = MotionEvent.obtain(at, at, action, x, y, 0);
-        view.dispatchTouchEvent(event);
+    private void rebuild() {
+        root = service.onCreateInputView();
+        window.get().setContentView(root);
+        layOut();
+    }
+
+    /** What is on screen now is where the next finger finds it. */
+    private void layOut() {
+        idle();
+        root.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        root.layout(0, 0, root.getMeasuredWidth(), root.getMeasuredHeight());
+    }
+
+    private float[] centreOf(View view) {
+        assertTrue("it can be touched", view.isShown() && view.getWidth() > 0);
+        int[] at = new int[2];
+        int[] from = new int[2];
+        view.getLocationInWindow(at);
+        root.getLocationInWindow(from);
+        return new float[] {at[0] - from[0] + view.getWidth() / 2f, at[1] - from[1] + view.getHeight() / 2f};
+    }
+
+    /** One event of the whole gesture, {@code id} being the finger that came or went. */
+    private void send(int action, int id) {
+        MotionEvent.PointerProperties[] ids = new MotionEvent.PointerProperties[fingers.size()];
+        MotionEvent.PointerCoords[] places = new MotionEvent.PointerCoords[fingers.size()];
+        int index = 0;
+        int n = 0;
+        for (Map.Entry<Integer, float[]> finger : fingers.entrySet()) {
+            if (finger.getKey() == id) index = n;
+            ids[n] = new MotionEvent.PointerProperties();
+            ids[n].id = finger.getKey();
+            ids[n].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            places[n] = new MotionEvent.PointerCoords();
+            places[n].x = finger.getValue()[0];
+            places[n].y = finger.getValue()[1];
+            places[n++].pressure = 1;
+        }
+        boolean one = fingers.size() == 1;
+        int masked = action == MotionEvent.ACTION_DOWN && !one ? MotionEvent.ACTION_POINTER_DOWN
+                : action == MotionEvent.ACTION_UP && !one ? MotionEvent.ACTION_POINTER_UP : action;
+        if (action == MotionEvent.ACTION_DOWN && one) touchedAt = SystemClock.uptimeMillis();
+        MotionEvent event = MotionEvent.obtain(touchedAt, SystemClock.uptimeMillis(),
+                masked | index << MotionEvent.ACTION_POINTER_INDEX_SHIFT, n, ids, places,
+                0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+        root.dispatchTouchEvent(event);
         event.recycle();
     }
 
-    private static void down(View view) {
-        touch(view, MotionEvent.ACTION_DOWN, 5, 5);
+    private void down(int id, View view) {
+        fingers.put(id, centreOf(view));
+        send(MotionEvent.ACTION_DOWN, id);
     }
 
-    private static void up(View view) {
-        touch(view, MotionEvent.ACTION_UP, 5, 5);
-        idle();
+    private void down(View view) {
+        down(0, view);
     }
 
-    private static void tap(View view) {
+    private void move(int id, float dx, float dy) {
+        float[] at = fingers.get(id);
+        fingers.put(id, new float[] {at[0] + dx, at[1] + dy});
+        send(MotionEvent.ACTION_MOVE, id);
+    }
+
+    private void up(int id) {
+        send(MotionEvent.ACTION_UP, id);
+        fingers.remove(id);
+        layOut();
+    }
+
+    private void up() {
+        up(0);
+    }
+
+    private void takeAway() {
+        send(MotionEvent.ACTION_CANCEL, 0);
+        fingers.clear();
+        layOut();
+    }
+
+    private void tap(View view) {
         down(view);
-        up(view);
+        up();
+    }
+
+    /** The microphone is on, or about to be, and the bar says so and offers Stop. */
+    private void assertStopVisible() {
+        assertTrue(is("recording"));
+        assertTrue(((View) get("stopButton")).isShown());
+        assertTrue(((View) get("cancelRecordingButton")).isShown());
     }
 
     private void startRecording() {
@@ -189,11 +272,11 @@ public class DictatePressServiceTest {
         settle();
         assertTrue(is("recording"));
         assertFalse(is("captureStarting"));
+        layOut();
     }
 
     private void stop() {
-        ((View) get("stopButton")).performClick();
-        idle();
+        tap(get("stopButton"));
     }
 
     private void endOfTail() {
@@ -224,7 +307,8 @@ public class DictatePressServiceTest {
         assertFalse("nothing is left on the phone", phone.files.stream().anyMatch(java.io.File::exists));
         assertFalse(is("recording"));
         assertFalse("nothing is sent", is("processing"));
-        assertNull(get("press"));
+        assertNull(get("speechCancel"));
+        layOut();
     }
 
     /** A dictation whose speech model failed (there is no key), kept for Retry. */
@@ -232,14 +316,53 @@ public class DictatePressServiceTest {
         startRecording();
         stop();
         endOfTail();
+        untilReady();
+        Object kept = get("pendingRetry");
+        assertNotNull("kept for Retry", kept);
+        return kept;
+    }
+
+    private void untilReady() {
         long until = System.currentTimeMillis() + 10_000;
         while (is("processing") && System.currentTimeMillis() < until) {
             SystemClock.sleep(20);
             idle();
         }
-        Object kept = get("pendingRetry");
-        assertNotNull("kept for Retry", kept);
-        return kept;
+        assertFalse(is("processing"));
+        layOut();
+    }
+
+    /** Keeps the keyboard's own worker from going on until the latch opens. */
+    private CountDownLatch holdWorker() {
+        CountDownLatch latch = new CountDownLatch(1);
+        ((ExecutorService) get("executor")).execute(() -> {
+            try {
+                latch.await();
+            } catch (InterruptedException ignored) {
+                // The keyboard is going away.
+            }
+        });
+        return latch;
+    }
+
+    private String style() {
+        return ((StyleChoice) get("choice")).preset;
+    }
+
+    /** The bar's small microphone, as it is while suggestions show. */
+    private View micInStrip() {
+        call("clearBarMessage");
+        call("showChipStrip");
+        call("renderBar");
+        layOut();
+        return get("micButton");
+    }
+
+    private View dictateInSheet() {
+        call("toggleStyleSheet");
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300));
+        layOut();
+        return findStarting(get("voiceStyleOverlay"), "Dictate with ");
     }
 
     private java.io.File soundOf(Object capture) {
@@ -250,257 +373,365 @@ public class DictatePressServiceTest {
         Prefs.saveApiKeys(service, "sk-test-not-real", "", "", "");
     }
 
-    // ------------------------------------------------------------- press and tap
+    // ------------------------------------------------------------------- the touch
 
-    @Test public void theMicrophoneOpensOnTheTouchAndTheTapKeepsIt() {
+    @Test public void theTouchStartsARecordingAndTheTapIsOnlyItsEnd() {
         settle();
-        assertEquals("never before a press", 0, phone.opened);
+        assertEquals("never before a touch", 0, phone.opened);
         down(dictate());
-        assertEquals("the button answers at once", "Starting", ((TextView) dictate()).getText().toString());
-        phone.settle();
-        assertTrue("capturing before the finger leaves", phone.open());
-        assertEquals("Listening", ((TextView) dictate()).getText().toString());
-        assertFalse("not a dictation yet", is("recording"));
-        assertEquals("no haptic yet", Collections.emptyList(), service.haptics);
-        up(dictate());
-        assertTrue(is("recording"));
-        assertFalse(is("captureStarting"));
-        assertEquals("Listening", label());
-        settle();
-        assertEquals("one microphone for one tap", 1, phone.opened);
-        assertEquals("one haptic", Collections.singletonList("open"), service.haptics);
-        assertEquals("Dictate", ((TextView) dictate()).getText().toString());
-    }
-
-    @Test public void aFastTapSaysStartingUntilTheMicrophoneRuns() {
-        tap(dictate());
-        assertTrue("a recording already, so nothing else can start", is("recording"));
-        assertTrue(is("captureStarting"));
+        assertStopVisible();
         assertEquals("Starting", label());
-        assertEquals(Collections.emptyList(), service.haptics);
+        assertEquals("no haptic before the microphone is on", Collections.emptyList(), service.haptics);
         settle();
+        assertTrue("capturing before the finger leaves", phone.open());
         assertEquals("Listening", label());
+        up();
+        settle();
+        assertStopVisible();
+        assertFalse("no click follows", is("captureStopping"));
         assertEquals(1, phone.opened);
-        assertEquals(Collections.singletonList("open"), service.haptics);
+        assertEquals("one haptic", Collections.singletonList("open"), service.haptics);
     }
 
-    @Test public void everyDictateControlStartsOnTheTouch() {
-        call("toggleStyleSheet");
-        View inSheet = findStarting(get("voiceStyleOverlay"), "Dictate with ");
-        assertNotNull(inSheet);
-        int opened = 0;
-        for (View control : Arrays.asList(inSheet, get("micButton"), dictate())) {
-            assertFalse("a click sound would be recorded", control.isSoundEffectsEnabled());
-            down(control);
-            phone.settle();
-            assertEquals(++opened, phone.opened);
-            up(control);
-            settle();
-            assertTrue(is("recording"));
-            assertEquals(opened, phone.opened);
-            assertEquals(View.GONE, ((View) get("voiceStyleOverlay")).getVisibility());
-            call("cancelRecording");
-            assertNothingCaptured();
+    @Test public void everyDictateControlStartsOnTheTouchAndSlidingOffCancelsIt() {
+        for (int control = 0; control < 3; control++) {
+            for (boolean onMove : new boolean[] {true, false}) {
+                // A tap.
+                View button = control == 0 ? dictate() : control == 1 ? micInStrip() : dictateInSheet();
+                assertFalse("a click sound would be recorded", button.isSoundEffectsEnabled());
+                int opened = phone.opened;
+                down(button);
+                phone.settle();
+                assertEquals(opened + 1, phone.opened);
+                up();
+                assertStopVisible();
+                assertFalse(is("captureStopping"));
+                call("cancelRecording");
+                assertNothingCaptured();
+
+                // Sliding off it, seen as it moves or only as the finger lifts.
+                button = control == 0 ? dictate() : control == 1 ? micInStrip() : dictateInSheet();
+                down(button);
+                settle();
+                layOut();
+                move(0, 6, 6);
+                assertTrue("a small move is still a tap", is("recording"));
+                if (onMove) {
+                    move(0, 0, -400);
+                    assertFalse(is("recording"));
+                    move(0, 0, 400);
+                } else {
+                    fingers.put(0, new float[] {fingers.get(0)[0], -400});
+                }
+                up();
+                assertNothingCaptured();
+                assertEquals("Recording canceled.", get("barMessage"));
+                call("hideChipStrip");
+            }
         }
         assertFalse(((View) get("stopButton")).isSoundEffectsEnabled());
     }
 
-    @Test public void aClickWithoutATouchStartsOne() {
-        dictate().performClick();
-        idle();
-        assertTrue(is("recording"));
+    @Test public void theStyleSheetClosesUnderTheFinger() {
+        ViewGroup sheet = get("voiceStyleOverlay");
+        down(dictateInSheet());
+        assertEquals("out of the way of Stop at once", View.GONE, sheet.getVisibility());
+        assertTrue("but not taken apart during its own touch", sheet.getChildCount() > 0);
+        layOut();
+        assertEquals(0, sheet.getChildCount());
+        assertStopVisible();
         settle();
+        assertTrue("its button leaving is not the finger leaving", phone.open());
+        move(0, 3, 3);
+        up();
+        settle();
+        assertStopVisible();
         assertEquals(1, phone.opened);
-        assertEquals("Listening", label());
-        assertEquals(Collections.singletonList("open"), service.haptics);
     }
 
-    @Test public void aClickThatIsNotTheFingersOwnIsNotUndoneByTheFingerLeaving() {
+    @Test public void aSwipeThatStartsOnDictateNeverChangesTheStyle() {
+        String style = style();
+        // Along the button, far enough for a swipe.
+        View button = dictate();
+        float reach = button.getWidth() / 2f - 2;
+        down(button);
+        settle();
+        move(0, -reach, 0);
+        move(0, 2 * reach, 0);
+        up();
+        assertTrue(is("recording"));
+        assertEquals(style, style());
+        // A new gesture swipes as today.
+        down(get("waveform"));
+        move(0, -200, 0);
+        up();
+        assertNotEquals(style, style());
+        call("cancelRecording");
+        settle();
+        layOut();
+        // And off it.
+        style = style();
+        down(dictate());
+        settle();
+        move(0, -500, 0);
+        up();
+        assertNothingCaptured();
+        assertEquals(style, style());
+    }
+
+    @Test public void aGestureTakenAwayCancelsItEvenBeforeTheMicrophoneIsOn() {
+        down(dictate());
+        takeAway();
+        assertNothingCaptured();
+        assertEquals(0, phone.started);
+        startRecording();
+        assertEquals(1, phone.started);
+        // Once the finger has left, nothing on the keyboard is that gesture any more.
+        down(get("waveform"));
+        takeAway();
+        assertTrue(is("recording"));
+    }
+
+    @Test public void aKeyboardRebuiltUnderTheFingerCancelsIt() {
+        down(dictate());
+        settle();
+        rebuild();
+        assertNothingCaptured();
+        fingers.clear();
+        // After the finger has left, the recording lives through it, as today.
+        startRecording();
+        rebuild();
+        assertTrue(is("recording"));
+        assertTrue(phone.open());
+    }
+
+    @Test public void aSecondFingerOnStopKeepsTheDictation() {
+        down(0, dictate());
+        settle();
+        layOut();
+        down(1, get("stopButton"));
+        up(1);
+        assertTrue(is("captureStopping"));
+        move(0, 0, -400);
+        endOfTail();
+        assertFalse(phone.open());
+        assertTrue("sliding off after Stop takes nothing back", is("processing") || get("pendingRetry") != null);
+        up(0);
+        untilReady();
+        assertNotNull("sent, and kept when that failed", get("pendingRetry"));
+    }
+
+    @Test public void anotherDictateUnderASecondFingerNeitherStartsNorStops() {
+        View mic = micInStrip();
+        down(0, mic);
+        for (View other : new View[] {dictate(), mic}) {
+            assertFalse("out of reach from the first touch on", other.isShown());
+            MotionEvent late = MotionEvent.obtain(touchedAt, SystemClock.uptimeMillis(), MotionEvent.ACTION_DOWN, 5, 5, 0);
+            other.dispatchTouchEvent(late); // one already on its way to it
+            late.recycle();
+            other.performClick();
+        }
+        settle();
+        layOut();
+        down(1, get("waveform"));
+        up(1);
+        assertStopVisible();
+        up(0);
+        settle();
+        assertFalse(is("captureStopping"));
+        assertTrue(phone.open());
+        assertEquals(1, phone.opened);
+    }
+
+    @Test public void retryAndDictateNeverRunTogether() {
+        Object kept = failedDictation();
+        call("clearBarMessage");
+        call("showIdleChips");
+        call("renderBar");
+        layOut();
+        View retry = findStarting(get("chipStrip"), "Retry the dictation");
+        // Retry touched first, Dictate while it is held: Retry's click comes second.
+        down(0, retry);
+        down(1, get("micButton"));
+        settle();
+        assertStopVisible();
+        up(0);
+        assertFalse(is("processing"));
+        assertSame(kept, get("pendingRetry"));
+        up(1);
+        assertTrue(is("recording"));
+        call("cancelRecording");
+        settle();
+        call("clearBarMessage");
+        call("showIdleChips");
+        layOut();
+        // Retry tapped whole: Dictate is gone until it ends.
+        CountDownLatch worker = holdWorker();
+        tap(findStarting(get("chipStrip"), "Retry the dictation"));
+        assertTrue(is("processing"));
+        assertFalse(((View) get("micButton")).isShown());
+        ((View) get("micButton")).performClick();
+        assertFalse(is("recording"));
+        worker.countDown();
+        untilReady();
+    }
+
+    @Test public void anotherFieldUnderTheFingerCancelsItAndTheFingerLeavingDoesNothing() {
+        for (boolean restarting : new boolean[] {false, true}) {
+            int opened = phone.opened;
+            down(dictate());
+            settle();
+            if (restarting) {
+                service.onStartInput(service.editor, true);
+                service.onStartInputView(service.editor, true);
+            } else {
+                startField(PLAIN, 0);
+            }
+            assertNothingCaptured();
+            up();
+            assertNothingCaptured();
+            assertEquals("nothing starts in the new field", opened + 1, phone.opened);
+        }
+        down(dictate());
+        settle();
+        service.onWindowHidden();
+        assertNothingCaptured();
+        takeAway();
+
+        // Where a recording may go on out of sight, the same finger's recording may too.
+        Prefs.setCancelRecordingWhenHidden(service, false);
+        startField(PLAIN, 0);
+        layOut();
+        down(dictate());
+        settle();
+        startField(PLAIN, 0);
+        assertTrue(is("recording"));
+        up();
+        settle();
+        assertTrue(phone.open());
+    }
+
+    @Test public void anAccessibilityClickStartsOneAndNeverStopsOne() {
+        dictate().performClick();
+        settle();
+        assertStopVisible();
+        assertEquals(1, phone.opened);
+        assertEquals(Collections.singletonList("open"), service.haptics);
+        dictate().performClick();
+        settle();
+        assertFalse(is("captureStopping"));
+        call("cancelRecording");
+        assertNothingCaptured();
+        // While a finger is there.
         View button = dictate();
         down(button);
         button.performClick();
         settle();
-        assertTrue(is("recording"));
-        up(button);
+        up();
         settle();
-        assertTrue(is("recording"));
-        assertFalse("the finger leaving is not Stop", is("captureStopping"));
-        assertEquals(1, phone.opened);
-    }
-
-    @Test public void draggingOffDiscardsIt() {
-        down(dictate());
-        phone.settle();
-        touch(dictate(), MotionEvent.ACTION_MOVE, 6, 6);
-        assertTrue("a small move is still a press", phone.open());
-        touch(dictate(), MotionEvent.ACTION_MOVE, 5, -500);
-        touch(dictate(), MotionEvent.ACTION_UP, 5, -500);
-        idle();
+        assertStopVisible();
+        assertFalse(is("captureStopping"));
+        assertEquals(2, phone.opened);
+        // And from the sheet.
+        call("cancelRecording");
         assertNothingCaptured();
-        assertEquals("Dictate", ((TextView) dictate()).getText().toString());
-        assertEquals(Collections.emptyList(), service.haptics);
+        dictateInSheet().performClick();
+        settle();
+        assertStopVisible();
     }
 
-    @Test public void aGestureTakenAwayDiscardsItEvenBeforeTheMicrophoneOpened() {
+    @Test public void aTouchThatCannotStartOneLeavesItToTheClick() {
+        shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.RECORD_AUDIO);
         down(dictate());
-        touch(dictate(), MotionEvent.ACTION_CANCEL, 5, 5);
+        assertFalse(is("recording"));
+        assertNull("Settings never opens under a finger", shadowOf(RuntimeEnvironment.getApplication()).getNextStartedActivity());
+        up();
+        assertEquals(SettingsActivity.class.getName(), shadowOf(RuntimeEnvironment.getApplication())
+                .getNextStartedActivity().getComponent().getClassName());
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO);
+        call("clearBarMessage");
+        layOut();
+
+        offline();
+        down(dictate());
+        assertEquals("", get("barMessage"));
+        up();
+        assertEquals("No connection. Connect once to download offline model.", get("barMessage"));
+        online();
+
+        startField(PASSWORD, 0);
+        layOut();
+        View button = dictate().isShown() ? dictate() : get("micButton");
+        if (button.isShown()) {
+            down(button);
+            assertFalse(is("recording"));
+            up();
+        }
+        button.performClick();
         assertNothingCaptured();
         assertEquals(0, phone.opened);
-        // And the next one is an ordinary dictation.
-        startRecording();
-        assertEquals(1, phone.opened);
     }
 
-    @Test public void aReleaseThatNeverBecomesAClickDiscardsIt() {
-        dictate().setOnClickListener(null);
-        down(dictate());
-        phone.settle();
-        up(dictate());
-        assertNothingCaptured();
-    }
-
-    @Test public void aQuickSecondTapDoesNotStartTwice() {
+    @Test public void aQuickSecondTapNeverStartsASecondRecording() {
         tap(dictate());
-        tap(dictate());
+        // Whatever the bar now has there.
+        fingers.put(0, new float[] {root.getWidth() / 2f, 60});
+        send(MotionEvent.ACTION_DOWN, 0);
+        up();
         settle();
-        // As today: the second tap, if it reaches a button at all, is Stop. Here that is
-        // before the microphone was on, so it stays off.
-        assertEquals(0, phone.started);
-        assertNothingCaptured();
-        // And once it is on, the second one stops it: never a second recording.
-        startRecording();
-        tap(dictate());
+        assertTrue(phone.opened <= 1);
         endOfTail();
-        assertEquals(1, phone.started);
-        assertFalse(is("recording"));
+        assertEquals(is("recording"), phone.open());
     }
 
     // ------------------------------------------------------------ what it protects
 
-    @Test public void aCancelledPressKeepsAnEarlierFailedDictation() {
+    @Test public void onlyANewUsableRecordingReplacesAnEarlierFailedOne() {
         Object kept = failedDictation();
+        call("hideChipStrip");
+        call("renderBar");
+        layOut();
+        // Slid off.
         down(dictate());
-        phone.settle();
-        touch(dictate(), MotionEvent.ACTION_CANCEL, 5, 5);
+        settle();
+        move(0, 0, -400);
+        up();
         settle();
         assertSame(kept, get("pendingRetry"));
-        assertTrue(soundOf(kept).exists());
-        // A microphone that will not start keeps it too, a tap included.
+        // A microphone that will not start.
         phone.startFails = new IOException("busy");
-        tap(dictate());
+        dictate().performClick();
+        settle();
+        assertFalse(is("recording"));
+        phone.startFails = null;
+        // Stopped while it says Starting, then the keyboard goes.
+        dictate().performClick();
+        layOut();
+        assertTrue(is("captureStarting"));
+        stop();
+        service.onWindowHidden();
         settle();
         assertFalse(is("recording"));
         assertSame(kept, get("pendingRetry"));
+        // Stopped with nothing usable.
+        phone.stopFails = true;
+        dictate().performClick();
+        settle();
+        layOut();
+        stop();
+        endOfTail();
+        assertSame(kept, get("pendingRetry"));
         assertTrue(soundOf(kept).exists());
-        // A new dictation replaces it, as today.
-        phone.startFails = null;
-        startRecording();
+        // A real one.
+        phone.stopFails = false;
+        dictate().performClick();
+        settle();
+        layOut();
         assertSame("not before there is something to replace it", kept, get("pendingRetry"));
         stop();
         endOfTail();
         assertNotSame(kept, get("pendingRetry"));
         assertFalse(soundOf(kept).exists());
-    }
-
-    @Test public void aRecordingWithoutSoundKeepsAnEarlierFailedDictation() {
-        Object kept = failedDictation();
-        phone.emptyStopFails = true;
-        // Stopped while it says Starting, then the keyboard goes.
-        tap(dictate());
-        assertTrue(is("captureStarting"));
-        stop();
-        service.onWindowHidden();
-        settle();
-        assertFalse(is("recording"));
-        assertSame(kept, get("pendingRetry"));
-        assertTrue(soundOf(kept).exists());
-        // Stopped as the microphone comes on, the same.
-        tap(dictate());
-        phone.runWorker();
-        stop();
-        service.onWindowHidden();
-        settle();
-        assertSame(kept, get("pendingRetry"));
-        // Stopped with nothing usable.
-        phone.stopFails = true;
-        startRecording();
-        stop();
-        endOfTail();
-        assertSame(kept, get("pendingRetry"));
-        // Cancelled.
-        startRecording();
-        call("cancelRecording");
-        settle();
-        assertSame(kept, get("pendingRetry"));
-        assertTrue(soundOf(kept).exists());
-    }
-
-    @Test public void retryWhileAFingerIsOnDictateClosesItsMicrophone() {
-        failedDictation();
-        down(dictate());
-        phone.settle();
-        assertTrue(phone.open());
-        ReflectionHelpers.callInstanceMethod(service, "retryPendingCapture"); // another finger
-        assertTrue(is("processing"));
-        assertNull(get("press"));
-        phone.settle();
-        assertFalse("closed as the retry began", phone.open());
-        up(dictate());
-        long until = System.currentTimeMillis() + 10_000;
-        while (is("processing") && System.currentTimeMillis() < until) {
-            SystemClock.sleep(20);
-            idle();
-        }
-        settle();
-        assertFalse("and it stays closed after the retry", phone.open());
-        assertFalse(is("recording"));
-        assertNotNull("the retry failed, and is kept", get("pendingRetry"));
-    }
-
-    @Test public void whateverTakesDictateAwayEndsThePress() {
-        String[] taking = {"startProcessing", "disable", "history", "rebuild"};
-        for (String how : taking) {
-            View button = dictate();
-            down(button);
-            phone.settle();
-            assertTrue(how, phone.open());
-            switch (how) {
-                case "startProcessing":
-                    ReflectionHelpers.callInstanceMethod(service, "setKeyboardLocked", ClassParameter.from(boolean.class, true));
-                    break;
-                case "disable":
-                    ReflectionHelpers.callInstanceMethod(service, "setMicVisual",
-                            ClassParameter.from(boolean.class, false), ClassParameter.from(boolean.class, false));
-                    break;
-                case "history":
-                    call("showHistoryPanel");
-                    break;
-                default:
-                    window.get().setContentView(service.onCreateInputView());
-            }
-            phone.settle();
-            assertFalse(how, phone.open());
-            ReflectionHelpers.callInstanceMethod(service, "setKeyboardLocked", ClassParameter.from(boolean.class, false));
-            ReflectionHelpers.callInstanceMethod(service, "setMicVisual",
-                    ClassParameter.from(boolean.class, false), ClassParameter.from(boolean.class, true));
-            up(button);
-            assertNothingCaptured();
-            if (is("historyMode")) {
-                call("hideHistoryPanel");
-            }
-        }
-    }
-
-    @Test public void aPressHeldFarTooLongClosesItself() {
-        down(dictate());
-        phone.settle();
-        phone.pass(CloudRecorder.PRESS_LIMIT_MS);
-        settle();
-        assertFalse(phone.open());
-        assertEquals("Tap Dictate, then speak", get("barMessage"));
-        up(dictate());
-        assertNothingCaptured();
-        startRecording();
     }
 
     @Test public void theOtherVoiceModesStayThemselvesWhileTheMicrophoneOpens() {
@@ -546,11 +777,11 @@ public class DictatePressServiceTest {
     @Test public void aMicrophoneThatWillNotStartReturnsToReadyAndSaysSoOnce() {
         phone.startFails = new IOException("busy");
         down(dictate());
-        phone.settle();
+        settle();
         assertEquals("Recording failed: busy", get("barMessage"));
-        up(dictate());
+        up();
         assertNothingCaptured();
-        assertEquals("the click does not try again", 1, phone.opened);
+        assertEquals("the finger leaving does not try again", 1, phone.opened);
         phone.startFails = null;
         startRecording();
         assertEquals("Listening", label());
@@ -566,99 +797,6 @@ public class DictatePressServiceTest {
         assertFalse(is("capturePanel"));
         phone.stopFails = false;
         startRecording();
-    }
-
-    @Test public void anotherFieldOrNoKeyboardEndsThePress() {
-        down(dictate());
-        phone.settle();
-        startField(PLAIN, 0);
-        assertNothingCaptured();
-        up(dictate());
-        assertNothingCaptured();
-        assertEquals("the finger leaving starts nothing in the new field", 1, phone.opened);
-
-        down(dictate());
-        phone.settle();
-        service.onFinishInput();
-        assertNothingCaptured();
-        startField(PLAIN, 0);
-        up(dictate());
-        assertNothingCaptured();
-
-        down(dictate());
-        phone.settle();
-        service.onWindowHidden();
-        assertNothingCaptured();
-        up(dictate());
-        assertNothingCaptured();
-        assertEquals(3, phone.opened);
-
-        // Even where a recording may go on out of sight: this is not one yet.
-        Prefs.setCancelRecordingWhenHidden(service, false);
-        down(dictate());
-        phone.settle();
-        service.onWindowHidden();
-        assertNothingCaptured();
-        up(dictate());
-        assertNothingCaptured();
-    }
-
-    @Test public void aClickAlreadyOnItsWayDiesWithItsField() {
-        down(dictate());
-        phone.settle();
-        touch(dictate(), MotionEvent.ACTION_UP, 5, 5); // its click is posted, not yet run
-        startField(PLAIN, 0);
-        assertNothingCaptured();
-        assertEquals(1, phone.opened);
-        // A click of its own still starts one, at once.
-        dictate().performClick();
-        idle();
-        assertTrue(is("recording"));
-    }
-
-    @Test public void aPressThatCapturesNothingDiesWithItsFieldToo() {
-        offline();
-        down(dictate());
-        startField(PLAIN, 0);
-        online();
-        up(dictate());
-        assertNothingCaptured();
-        assertEquals(0, phone.opened);
-        assertEquals("", get("barMessage"));
-    }
-
-    @Test public void theTapUsesTheRouteItsPressFound() {
-        offline();
-        down(dictate());
-        online(); // the route is not worked out again for the click
-        up(dictate());
-        settle();
-        assertEquals(0, phone.opened);
-        assertEquals("No connection. Connect once to download offline model.", get("barMessage"));
-        // Unless the style is another one by then.
-        offline();
-        down(dictate());
-        online();
-        ((StyleChoice) get("choice")).pick(Prefs.PRESET_BUSINESS, Prefs.EXPRESSION_NATURAL);
-        up(dictate());
-        settle();
-        assertTrue(is("recording"));
-        assertEquals(Prefs.PRESET_BUSINESS, ((StyleChoice) get("choice")).preset);
-    }
-
-    @Test public void anotherFieldWhileTheMicrophoneOpensCancelsTheRecording() {
-        tap(dictate());
-        assertTrue(is("captureStarting"));
-        startField(PLAIN, 0);
-        assertNothingCaptured();
-        assertEquals(0, phone.opened);
-    }
-
-    @Test public void aPasswordFieldNeverOpensTheMicrophone() {
-        startField(PASSWORD, 0);
-        tap(dictate());
-        assertNothingCaptured();
-        assertEquals(0, phone.opened);
     }
 
     @Test public void aFieldWithoutHistoryIsRememberedAsOneThroughStartAndTail() {
@@ -681,70 +819,59 @@ public class DictatePressServiceTest {
         call("cancelRecording");
     }
 
-    @Test public void offlineNeverOpensTheCloudRecorder() {
-        offline();
-        tap(dictate());
-        settle();
-        assertEquals(0, phone.opened);
-    }
-
-    @Test public void theOfflineRecorderWaitsForACancelledPressToLetGo() {
-        down(dictate());
-        phone.settle();
-        touch(dictate(), MotionEvent.ACTION_CANCEL, 5, 5);
+    @Test public void theOfflineRecorderNeverSharesTheMicrophone() {
+        startRecording();
+        call("cancelRecording");
         assertTrue("the worker has not closed it yet", phone.open());
-        ReflectionHelpers.setField(service, "translationCapture", true);
-        ReflectionHelpers.setField(service, "translationTargetLanguage", "French");
-        long before = SystemClock.elapsedRealtime();
         startOffline();
-        assertEquals("the keyboard never waits", before, SystemClock.elapsedRealtime());
         assertFalse(is("recording"));
-        assertEquals("Starting", get("barMessage"));
-        // As the menu's Translate does when nothing is recording yet.
-        ReflectionHelpers.setField(service, "translationCapture", false);
-        ReflectionHelpers.setField(service, "translationTargetLanguage", "");
+        assertEquals("Microphone is busy. Try again.", get("barMessage"));
         settle();
-        assertFalse(phone.open());
-        assertTrue(is("recording"));
-        assertTrue(is("offlineRecordingSession"));
-        assertTrue("still a translation", is("translationCapture"));
-        assertEquals("French", get("translationTargetLanguage"));
-        assertEquals("", get("barMessage"));
-        call("cancelRecording");
-    }
-
-    @Test public void theOfflineRecorderStartsAtOnceWhenTheMicrophoneIsFree() {
         startOffline();
-        assertTrue(is("recording"));
         assertTrue(is("offlineRecordingSession"));
         call("cancelRecording");
-    }
-
-    @Test public void anOfflineStartThatWaitedIsDroppedWhenItIsNoLongerWanted() {
-        Runnable[] meanwhile = {
-                () -> startField(PLAIN, 0),
-                () -> service.onWindowHidden(),
-                () -> ReflectionHelpers.callInstanceMethod(service, "setKeyboardLocked", ClassParameter.from(boolean.class, true)),
-                () -> {
-                    down(dictate());
-                    touch(dictate(), MotionEvent.ACTION_CANCEL, 5, 5);
-                },
-        };
-        for (Runnable other : meanwhile) {
-            down(dictate());
-            phone.settle();
-            touch(dictate(), MotionEvent.ACTION_CANCEL, 5, 5);
-            startOffline();
-            other.run();
-            assertNothingCaptured();
-            assertEquals("", get("barMessage"));
-            ReflectionHelpers.callInstanceMethod(service, "setKeyboardLocked", ClassParameter.from(boolean.class, false));
-        }
     }
 
     private void startOffline() {
-        ReflectionHelpers.callInstanceMethod(service, "startOfflineRecording",
+        ReflectionHelpers.callInstanceMethod(service, "startOfflineRecordingNow",
+                ClassParameter.from(String.class, "Recording offline"),
                 ClassParameter.from(String.class, Prefs.PROVIDER_OFFLINE_VOSK));
+    }
+
+    @Test public void aHistoryTransformNeverTouchesARecording() {
+        Prefs.addTranscriptHistory(service, "Sea you their", "See you there.", Prefs.PRESET_RAW);
+        VoiceHistoryItem item = Prefs.transcriptHistory(service).get(0);
+        // Refused while there is one.
+        startRecording();
+        transform(item);
+        assertFalse(is("processing"));
+        assertTrue(phone.open());
+        call("cancelRecording");
+        settle();
+        // A second tap while the first runs is no second request.
+        CountDownLatch worker = holdWorker();
+        transform(item);
+        assertTrue(is("processing"));
+        int first = get("operation");
+        transform(item);
+        assertEquals(first, (int) get("operation"));
+        // An answer that comes after something newer began changes nothing.
+        ReflectionHelpers.callInstanceMethod(service, "finishProcessingState", ClassParameter.from(String.class, "Ready"));
+        startRecording();
+        worker.countDown();
+        for (int i = 0; i < 25; i++) {
+            SystemClock.sleep(20);
+            idle();
+        }
+        assertStopVisible();
+        assertTrue(phone.open());
+    }
+
+    private void transform(VoiceHistoryItem item) {
+        ReflectionHelpers.callInstanceMethod(service, "createHistoryTransform",
+                ClassParameter.from(VoiceHistoryItem.class, item),
+                ClassParameter.from(String.class, Prefs.PRESET_BUSINESS),
+                ClassParameter.from(int.class, Prefs.EXPRESSION_NATURAL));
     }
 
     // ---------------------------------------------------------------- stop and tail
@@ -780,7 +907,8 @@ public class DictatePressServiceTest {
         startRecording();
         stop();
         settle();
-        call("cancelRecording");
+        assertStopVisible();
+        tap(get("cancelRecordingButton"));
         assertNothingCaptured();
         phone.pass(5_000);
         assertNothingCaptured();
@@ -789,94 +917,120 @@ public class DictatePressServiceTest {
         assertTrue("Stop works again", ((View) get("stopButton")).isEnabled());
     }
 
-    @Test public void aTapOnCancelAsTheTailEndsSendsNothing() {
+    @Test public void cancelTouchedInTheTailAndLiftedAfterItInsertsKeepsAndCopiesNothing() {
+        CountDownLatch worker = holdWorker();
         startRecording();
         stop();
         settle();
-        View cancel = get("cancelRecordingButton");
-        down(cancel);
-        phone.pass(CloudRecorder.TAIL_MS);
-        settle(); // the recording is finished before the finger leaves
-        assertFalse(phone.open());
-        assertFalse("nothing is sent while it is there", is("processing"));
-        up(cancel);
-        assertNothingCaptured();
-        assertNull(get("pendingRetry"));
-        assertEquals("Recording canceled.", get("barMessage"));
-
-        // The finish posted between the release and its click.
-        startRecording();
-        stop();
-        settle();
-        down(cancel);
-        touch(cancel, MotionEvent.ACTION_UP, 5, 5);
-        phone.pass(CloudRecorder.TAIL_MS);
-        phone.settle();
+        down(get("cancelRecordingButton"));
+        // The app restarts input meanwhile, and the tail ends: the finger is still there.
+        service.onStartInput(service.editor, true);
+        endOfTail();
+        assertTrue(is("processing"));
+        up();
         assertFalse(is("processing"));
-        idle();
-        assertNothingCaptured();
+        assertEquals("Canceled - nothing inserted", get("barMessage"));
+        worker.countDown();
+        assertNothingAnywhere();
+        assertNull(get("pendingRetry"));
         startRecording();
     }
 
     @Test public void slidingOffCancelKeepsTheDictation() {
-        for (int action : new int[] {MotionEvent.ACTION_MOVE, MotionEvent.ACTION_CANCEL}) {
-            startRecording();
-            stop();
-            settle();
-            View cancel = get("cancelRecordingButton");
-            down(cancel);
-            phone.pass(CloudRecorder.TAIL_MS);
-            settle();
-            assertFalse(is("processing"));
-            touch(cancel, action, 5, -500);
-            assertTrue("it goes on", is("processing"));
-            touch(cancel, MotionEvent.ACTION_UP, 5, -500);
-            long until = System.currentTimeMillis() + 10_000;
-            while (is("processing") && System.currentTimeMillis() < until) {
-                SystemClock.sleep(20);
-                idle();
-            }
-            assertNotNull("sent, and kept when that failed", get("pendingRetry"));
-            call("discardPendingRetry");
-        }
-    }
-
-    @Test public void hidingTheKeyboardUnderAFingerOnCancelSettlesIt() {
-        // Half a tap does not count.
         startRecording();
         stop();
         settle();
         down(get("cancelRecordingButton"));
-        phone.pass(CloudRecorder.TAIL_MS);
-        settle();
-        service.onWindowHidden();
-        assertTrue(is("processing") || get("pendingRetry") != null);
+        endOfTail();
+        move(0, 0, -400);
+        up();
+        untilReady();
+        assertNotNull("sent, and kept when that failed", get("pendingRetry"));
+    }
+
+    @Test public void cancelDuringTheTidyUpInsertsKeepsAndCopiesNothing() {
+        for (int when = 0; when < 3; when++) {
+            CountDownLatch worker = holdWorker();
+            startRecording();
+            stop();
+            endOfTail();
+            layOut();
+            SpeechCancel operation = get("speechCancel");
+            View cancel = get("workingCancelButton");
+            if (when == 0) {
+                tap(cancel); // before the words are back
+            }
+            tidiedUp(operation);
+            if (when == 1) {
+                cancel.performClick(); // the result is on its way to the field
+            }
+            idle();
+            assertFalse(is("processing"));
+            if (when == 2) {
+                assertEquals("not cancelled, it goes in", "Hello there",
+                        service.connection.getTextBeforeCursor(50, 0).toString());
+                worker.countDown();
+                return;
+            }
+            assertEquals("Canceled - nothing inserted", get("barMessage"));
+            worker.countDown();
+            assertNothingAnywhere();
+        }
+    }
+
+    /** The end of a dictation's tidy-up, as its worker reports it. */
+    private void tidiedUp(SpeechCancel operation) {
+        ReflectionHelpers.callInstanceMethod(service, "processTranscribedCapture",
+                ClassParameter.from(String.class, "Hello there"),
+                ClassParameter.from(String.class, Prefs.PRESET_RAW),
+                ClassParameter.from(int.class, Prefs.EXPRESSION_NATURAL),
+                ClassParameter.from(boolean.class, false),
+                ClassParameter.from(boolean.class, false),
+                ClassParameter.from(String.class, ""),
+                ClassParameter.from(boolean.class, false),
+                ClassParameter.from(String.class, ""),
+                ClassParameter.from(boolean.class, true),
+                ClassParameter.from(DeliveryGuard.Target.class,
+                        ReflectionHelpers.<DeliveryGuard.Target>callInstanceMethod(service, "currentDeliveryTarget")),
+                ClassParameter.from(List.class, new ArrayList<PhraseReplacement>()),
+                ClassParameter.from(TidyWords.Block.class, TidyWords.Block.EMPTY),
+                ClassParameter.from(SpeechCancel.class, operation));
+    }
+
+    private void assertNothingAnywhere() {
         long until = System.currentTimeMillis() + 10_000;
-        while (is("processing") && System.currentTimeMillis() < until) {
+        while (phone.files.stream().anyMatch(java.io.File::exists) && System.currentTimeMillis() < until) {
             SystemClock.sleep(20);
             idle();
         }
-        call("discardPendingRetry");
-        // A whole one does, its click not yet run.
-        startRecording();
-        stop();
-        settle();
-        down(get("cancelRecordingButton"));
-        phone.pass(CloudRecorder.TAIL_MS);
-        phone.settle();
-        touch(get("cancelRecordingButton"), MotionEvent.ACTION_UP, 5, 5);
-        service.onWindowHidden();
-        assertNothingCaptured();
-        assertNull(get("pendingRetry"));
+        assertEquals("", service.connection.getTextBeforeCursor(50, 0).toString());
+        assertTrue(Prefs.transcriptHistory(service).isEmpty());
+        assertFalse(((ClipboardManager) service.getSystemService(Context.CLIPBOARD_SERVICE)).hasPrimaryClip());
+        assertFalse("the sound is gone", phone.files.stream().anyMatch(java.io.File::exists));
+        layOut();
     }
 
-    @Test public void stopBeforeTheMicrophoneRunsNeverTurnsItOn() {
-        tap(dictate());
-        stop();
-        settle();
+    @Test public void stopWhileTheMicrophoneIsBeingTurnedOnDiscardsWhatItHeard() {
+        phone.whileStarting = () -> ((View) get("stopButton")).performClick();
+        down(dictate());
+        phone.runWorker();
+        assertEquals("it did come on", 1, phone.started);
+        up();
         assertNothingCaptured();
-        assertEquals(0, phone.started);
         assertEquals("No audio captured.", get("barMessage"));
+        assertNull(get("pendingRetry"));
+        // On already, and only the news of it late: kept, with its tail.
+        phone.whileStarting = () -> { };
+        down(dictate());
+        phone.runWorker();
+        assertTrue(is("captureStarting"));
+        up();
+        stop();
+        phone.runWorker();
+        assertTrue(phone.open());
+        endOfTail();
+        untilReady();
+        assertNotNull("sent, and kept when that failed", get("pendingRetry"));
     }
 
     @Test public void theTailDoesNotWaitForTheKeyboard() {
@@ -925,21 +1079,28 @@ public class DictatePressServiceTest {
 
     // ------------------------------------------------------------------- the counts
 
-    @Test public void pressesAreCountedAsTotals() {
+    @Test public void touchesAreCountedAsTotals() {
         SyncStore.updateEvidence(service, SelfUpdater.installedVersionCode(service), e -> {
             Arrays.fill(e.captureDelays, 0);
             e.captureCancels = e.captureFailures = e.captureFirstStarts = e.captureAfterRelease = 0;
         });
         down(dictate());
-        touch(dictate(), MotionEvent.ACTION_CANCEL, 5, 5);
-        startRecording();
+        takeAway(); // before it started
+        settle();
+        startRecording(); // and it started after the finger had left
         call("cancelRecording");
         settle();
-        startRecording();
+        layOut();
+        phone.startTakes = 120;
+        down(dictate());
+        settle();
+        up();
         call("cancelRecording");
         dictate().performClick(); // no touch: no delay to count
         settle();
         call("cancelRecording");
+        settle();
+        layOut();
         phone.startFails = new IOException("busy");
         tap(dictate());
         settle();

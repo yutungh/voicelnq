@@ -38,7 +38,7 @@ From 0.8.2 a phone enrolled with a [sync gateway](../../sync/README.md) download
 - Native Android input method service.
 - Apple-inspired key layout and spacing.
 - Permanent microphone button above the keys.
-- Whole-clip recording: record first, transcribe after stop, then insert. With a cloud speech model the microphone opens as a finger touches Dictate, so the first words are heard, and stays on for 0.2 seconds after Stop, so the last one is.
+- Whole-clip recording: record first, transcribe after stop, then insert. A recording starts as a finger touches Dictate, so the first words are heard, and sliding off the button cancels it. With a cloud speech model the microphone stays on for 0.2 seconds after Stop, so the last word is heard too.
 - OpenAI audio transcription via `/v1/audio/transcriptions`.
 - Grok/xAI speech-to-text and transform support.
 - Claude/Anthropic transform support.

@@ -16,8 +16,7 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * The cloud recorder's sessions: a press captures before it is a tap, a called-off press
- * leaves nothing, Stop keeps listening for a moment, and no late answer from one session
+ * The cloud recorder's sessions: a cancelled one leaves nothing, Stop keeps listening for a moment, and no late answer from one session
  * touches the next.
  */
 public class CloudRecorderTest {
@@ -26,21 +25,13 @@ public class CloudRecorderTest {
     private CloudRecorder.Timings timings;
     private File audio;
     private final CloudRecorder recorder = new CloudRecorder(phone, phone, new CloudRecorder.Listener() {
-        @Override public void onStarted() {
-            heard.add("started");
-        }
-
         @Override public void onRecording(CloudRecorder.Timings t) {
             heard.add("recording");
             timings = t;
         }
 
-        @Override public void onFailed(Exception error, boolean committed) {
-            heard.add(committed ? "failed" : "failed-press");
-        }
-
-        @Override public void onExpired() {
-            heard.add("expired");
+        @Override public void onFailed(Exception error) {
+            heard.add("failed");
         }
 
         @Override public void onFinished(File file) {
@@ -63,37 +54,32 @@ public class CloudRecorderTest {
     private void startRecording() {
         assertTrue(recorder.begin(true, phone.now));
         phone.settle();
-        assertTrue(recorder.commit(phone.now));
     }
 
     // ------------------------------------------------------------------- start
 
-    @Test public void thePressCapturesAndTheTapKeepsIt() {
+    @Test public void itStartsOnTheWorkerAndSaysHowLongThatTook() {
         long pressed = phone.now;
         phone.startTakes = 60;
+        assertFalse(recorder.active());
         assertTrue(recorder.begin(true, pressed));
         assertEquals("begin never opens the microphone itself", 0, phone.opened);
+        assertFalse("one at a time", recorder.begin(false, pressed));
         phone.settle();
         assertTrue(phone.open());
-        assertHeard("started");
-        assertTrue(recorder.provisional());
-        assertTrue(recorder.commit(pressed + 90));
-        assertHeard("started", "recording");
-        assertFalse(recorder.provisional());
+        assertEquals(1, phone.opened);
+        assertHeard("recording");
         assertTrue(timings.touched);
         assertEquals(60, timings.delayMs);
-        assertFalse("running before the finger left", timings.afterRelease);
+        assertFalse("the finger is still there", timings.afterRelease);
         assertTrue(timings.first);
-    }
-
-    @Test public void aTapFasterThanTheMicrophoneIsRecordingOnlyOnceItRuns() {
-        long pressed = phone.now;
+        recorder.cancel();
+        // A finger that leaves before the microphone is on.
+        pressed = phone.now;
         phone.startTakes = 250;
         recorder.begin(true, pressed);
-        assertTrue(recorder.commit(pressed + 80));
-        assertHeard();
+        recorder.fingerLeft(pressed + 80);
         phone.settle();
-        assertHeard("started", "recording");
         assertEquals(250, timings.delayMs);
         assertTrue(timings.afterRelease);
     }
@@ -106,27 +92,9 @@ public class CloudRecorderTest {
         assertFalse(timings.first);
     }
 
-    @Test public void aSecondBeginOrCommitDoesNothing() {
-        assertTrue(recorder.begin(true, phone.now));
-        assertFalse(recorder.begin(false, phone.now));
-        phone.settle();
-        assertTrue(recorder.commit(phone.now));
-        assertFalse(recorder.commit(phone.now));
-        assertFalse(recorder.begin(false, phone.now));
-        phone.settle();
-        assertEquals(1, phone.opened);
-        assertHeard("started", "recording");
-    }
-
-    @Test public void commitWithoutACaptureIsRefused() {
-        assertFalse(recorder.commit(phone.now));
-        assertFalse(recorder.finishWithTail());
-        assertFalse(recorder.active());
-    }
-
     // ------------------------------------------------------------------ cancel
 
-    @Test public void aPressCalledOffBeforeTheWorkerRanNeverOpensTheMicrophone() {
+    @Test public void aRecordingCancelledBeforeTheWorkerRanNeverOpensTheMicrophone() {
         recorder.begin(true, phone.now);
         recorder.cancel();
         phone.settle();
@@ -135,7 +103,7 @@ public class CloudRecorderTest {
         assertNothingLeft();
     }
 
-    @Test public void aPressCalledOffWhileOpeningNeverTurnsTheMicrophoneOn() {
+    @Test public void aRecordingCancelledWhileOpeningNeverTurnsTheMicrophoneOn() {
         Runnable nothing = () -> { };
         for (int step = 0; step < 3; step++) {
             phone.whileCreating = step == 0 ? recorder::cancel : nothing;
@@ -149,7 +117,7 @@ public class CloudRecorderTest {
         assertHeard();
     }
 
-    @Test public void aPressCalledOffWhileCapturingLeavesNothing() {
+    @Test public void aRecordingCancelledWhileCapturingLeavesNothing() {
         recorder.begin(true, phone.now);
         phone.settle();
         assertTrue(phone.open());
@@ -157,7 +125,7 @@ public class CloudRecorderTest {
         assertFalse(recorder.active());
         phone.settle();
         assertNothingLeft();
-        assertHeard("started");
+        assertHeard("recording");
     }
 
     @Test public void aLateStartAnswerDoesNotReviveACancelledSession() {
@@ -178,9 +146,8 @@ public class CloudRecorderTest {
         recorder.cancel();
         heard.clear();
         assertTrue(recorder.begin(true, phone.now));
-        assertTrue(recorder.commit(phone.now));
         phone.settle();
-        assertHeard("started", "recording");
+        assertHeard("recording");
         assertTrue("the new one is untouched", recorder.active());
         assertTrue(phone.open());
         assertFalse("the cancelled sound is gone", phone.files.get(0).exists());
@@ -189,7 +156,17 @@ public class CloudRecorderTest {
         phone.pass(5_000);
         phone.settle();
         assertTrue(phone.open());
-        assertHeard("started", "recording");
+        assertHeard("recording");
+    }
+
+    @Test public void anotherRecorderWaitsForACancelledSessionToLetGo() {
+        assertTrue(recorder.released());
+        startRecording();
+        recorder.cancel();
+        assertFalse(recorder.active());
+        assertFalse("the worker has not closed it yet", recorder.released());
+        phone.settle();
+        assertTrue(recorder.released());
     }
 
     @Test public void aQuickSecondPressWaitsForTheFirstToLetGo() {
@@ -209,20 +186,13 @@ public class CloudRecorderTest {
         phone.startFails = new IOException("busy");
         recorder.begin(true, phone.now);
         phone.settle();
-        assertHeard("failed-press");
-        assertNothingLeft();
-        assertFalse(recorder.active());
-        assertFalse(recorder.commit(phone.now));
-        heard.clear();
-        recorder.begin(false, phone.now);
-        recorder.commit(phone.now);
-        phone.settle();
         assertHeard("failed");
         assertNothingLeft();
+        assertFalse(recorder.active());
+        assertTrue(recorder.released());
         phone.startFails = null;
-        heard.clear();
         startRecording();
-        assertHeard("started", "recording");
+        assertHeard("failed", "recording");
     }
 
     @Test public void stopThrowingOnAVeryShortCaptureLeavesItReady() {
@@ -232,7 +202,7 @@ public class CloudRecorderTest {
         phone.settle();
         phone.pass(CloudRecorder.TAIL_MS);
         phone.settle();
-        assertHeard("started", "recording", "nothing");
+        assertHeard("recording", "nothing");
         assertNull(audio);
         assertNothingLeft();
         assertFalse(recorder.active());
@@ -263,7 +233,7 @@ public class CloudRecorderTest {
         assertTrue(recorder.active());
         phone.pass(1);
         phone.settle();
-        assertHeard("started", "recording", "finished");
+        assertHeard("recording", "finished");
         assertFalse("released before it is handed over", phone.open());
         assertNotNull(audio);
         assertTrue(audio.exists());
@@ -283,7 +253,7 @@ public class CloudRecorderTest {
         assertNothingLeft();
         phone.pass(1_000);
         phone.settle();
-        assertHeard("started", "recording");
+        assertHeard("recording");
         assertEquals(1, phone.released);
     }
 
@@ -293,13 +263,12 @@ public class CloudRecorderTest {
         phone.pass(CloudRecorder.TAIL_MS); // the worker was busy all along
         phone.settle();
         assertFalse(phone.open());
-        assertHeard("started", "recording", "finished");
+        assertHeard("recording", "finished");
         assertTrue(audio.delete());
     }
 
     @Test public void stopBeforeTheMicrophoneIsOnNeverTurnsItOn() {
         recorder.begin(true, phone.now);
-        recorder.commit(phone.now);
         recorder.finishWithTail();
         phone.settle();
         assertEquals(0, phone.started);
@@ -310,7 +279,6 @@ public class CloudRecorderTest {
         heard.clear();
         phone.whilePreparing = recorder::finishWithTail;
         recorder.begin(true, phone.now);
-        recorder.commit(phone.now);
         phone.settle();
         assertEquals(0, phone.started);
         assertHeard("nothing");
@@ -320,16 +288,30 @@ public class CloudRecorderTest {
         assertHeard("nothing");
     }
 
-    @Test public void stopJustAsTheMicrophoneComesOnKeepsTheRestOfTheTail() {
+    @Test public void stopOrCancelWhileTheMicrophoneIsBeingTurnedOnDiscardsWhatItHeard() {
+        for (Runnable end : new Runnable[] {recorder::finishWithTail, recorder::cancel}) {
+            heard.clear();
+            int started = phone.started;
+            phone.whileStarting = end;
+            recorder.begin(true, phone.now);
+            phone.settle();
+            assertEquals(started + 1, phone.started);
+            assertNothingLeft();
+            assertTrue(recorder.released());
+            assertFalse(heard.contains("recording"));
+            assertFalse(heard.contains("finished"));
+        }
+    }
+
+    @Test public void stopJustAfterTheMicrophoneCameOnKeepsTheTail() {
         recorder.begin(true, phone.now);
-        recorder.commit(phone.now);
         phone.runWorker(); // on, but the main thread has not heard yet
         recorder.finishWithTail();
         phone.settle();
         assertTrue(phone.open());
         phone.pass(CloudRecorder.TAIL_MS);
         phone.settle();
-        assertHeard("started", "recording", "finished");
+        assertHeard("recording", "finished");
         assertTrue(audio.delete());
     }
 
@@ -342,7 +324,7 @@ public class CloudRecorderTest {
         phone.settle();
         recorder.endTail();
         phone.settle();
-        assertHeard("started", "recording", "finished");
+        assertHeard("recording", "finished");
         assertFalse(phone.open());
         phone.pass(1_000);
         phone.settle();
@@ -355,7 +337,7 @@ public class CloudRecorderTest {
         phone.pass(20 * 60_000L);
         phone.settle();
         assertTrue(phone.open());
-        assertHeard("started", "recording");
+        assertHeard("recording");
     }
 
     // ------------------------------------------------------- level and shutdown
@@ -392,56 +374,10 @@ public class CloudRecorderTest {
         recorder.cancel();
         recorder.begin(true, phone.now);
         phone.settle(); // the old read, then the new microphone
-        recorder.commit(phone.now);
         phone.loudness = 0.2f;
         assertEquals(0f, recorder.level(), 0f);
         phone.settle();
         assertEquals(0.2f, recorder.level(), 0f);
     }
 
-    @Test public void anotherRecorderStartsAtOnceOrWhenTheMicrophoneIsFree() {
-        List<String> order = new ArrayList<>();
-        recorder.whenReleased(() -> order.add("at once"));
-        assertEquals(Collections.singletonList("at once"), order);
-        order.clear();
-        recorder.begin(true, phone.now);
-        phone.settle();
-        recorder.cancel();
-        recorder.whenReleased(() -> order.add("replaced"));
-        recorder.whenReleased(() -> order.add(phone.open() ? "too early" : "free"));
-        assertEquals("never waited for", Collections.emptyList(), order);
-        phone.settle();
-        assertEquals(Collections.singletonList("free"), order);
-        // Nothing runs once the keyboard is gone.
-        recorder.begin(true, phone.now);
-        recorder.cancel();
-        recorder.whenReleased(() -> order.add("gone"));
-        recorder.shutdown();
-        phone.settle();
-        assertEquals(1, order.size());
-    }
-
-    @Test public void aPressThatNothingEndsClosesItself() {
-        recorder.begin(true, phone.now);
-        phone.settle();
-        phone.pass(CloudRecorder.PRESS_LIMIT_MS - 1);
-        phone.settle();
-        assertTrue("any long press is far shorter", phone.open());
-        phone.pass(1);
-        phone.settle();
-        assertNothingLeft();
-        assertFalse(recorder.active());
-        assertHeard("started", "expired");
-        // An older press's limit never touches the next session.
-        heard.clear();
-        recorder.begin(true, phone.now);
-        phone.settle();
-        recorder.cancel();
-        phone.pass(CloudRecorder.PRESS_LIMIT_MS - 1);
-        recorder.begin(true, phone.now);
-        phone.settle();
-        phone.pass(1);
-        phone.settle();
-        assertTrue(phone.open());
-    }
 }

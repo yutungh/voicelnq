@@ -436,7 +436,8 @@ public class RecordingPanelServiceTest {
                 ClassParameter.from(boolean.class, remember),
                 ClassParameter.from(DeliveryGuard.Target.class, target),
                 ClassParameter.from(List.class, new ArrayList<PhraseReplacement>()),
-                ClassParameter.from(TidyWords.Block.class, TidyWords.Block.EMPTY));
+                ClassParameter.from(TidyWords.Block.class, TidyWords.Block.EMPTY),
+                ClassParameter.from(SpeechCancel.class, null));
         idle();
     }
 

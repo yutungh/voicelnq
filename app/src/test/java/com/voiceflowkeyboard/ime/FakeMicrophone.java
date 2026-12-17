@@ -29,12 +29,11 @@ final class FakeMicrophone implements CloudRecorder.Source, CloudRecorder.Schedu
     long startTakes;
     Exception startFails;
     boolean stopFails;
-    /** Stopping at the very moment capture began fails, as on a phone. */
-    boolean emptyStopFails;
     /** Run as each step begins, for what the user does meanwhile. */
     Runnable whileCreating = () -> { };
     Runnable whileOpening = () -> { };
     Runnable whilePreparing = () -> { };
+    Runnable whileStarting = () -> { };
     float loudness;
     int bytes = 1_000;
 
@@ -101,7 +100,6 @@ final class FakeMicrophone implements CloudRecorder.Source, CloudRecorder.Schedu
         whileOpening.run();
         return new CloudRecorder.Microphone() {
             private File target;
-            private long startedAt;
 
             @Override public void prepare(File file) {
                 target = file;
@@ -112,11 +110,11 @@ final class FakeMicrophone implements CloudRecorder.Source, CloudRecorder.Schedu
                 now += startTakes;
                 if (startFails != null) throw startFails;
                 started++;
-                startedAt = now;
+                whileStarting.run();
             }
 
             @Override public void stop() throws Exception {
-                if (stopFails || emptyStopFails && now == startedAt) throw new RuntimeException("stop failed: -1007");
+                if (stopFails) throw new RuntimeException("stop failed: -1007");
                 try (FileOutputStream out = new FileOutputStream(target)) {
                     out.write(new byte[bytes]);
                 }

@@ -10,7 +10,9 @@ As an Android keyboard, the app may receive text typed through the keyboard and 
 
 With microphone permission, the app can record audio while the microphone button is active.
 
-For a dictation that goes to a cloud speech model, the microphone opens the moment a finger touches Dictate, so the first words are not lost, and never before. If the touch does not become a tap (the finger slides off, the field changes, or it stays for 10 seconds), the microphone closes and that sound is deleted on the phone; nothing is sent. After Stop, the microphone stays on for 0.2 seconds, so the last word is not cut off. The keyboard shows that it is listening until then, and Cancel still discards the recording.
+For a dictation that goes to a cloud speech model, recording starts the moment a finger touches Dictate, so the first words are not lost, and never before. The keyboard shows it at once, with Stop and Cancel. If the finger slides off the button instead of lifting on it, the recording is cancelled. After Stop, the microphone stays on for 0.2 seconds, so the last word is not cut off.
+
+Cancelling before the recording has ended deletes the sound on the phone; nothing is sent. Cancel also works after that, until the text is inserted: nothing is inserted, copied or kept in history, but sound or text already sent to your provider cannot be taken back.
 
 ## What Is Sent To External Services
 
@@ -43,7 +45,7 @@ If a cloud transcription provider is selected but the phone has no validated int
 A phone sends a status report only if you enrolled it with a word lists sync gateway (`sync/`), a server you or someone you trust runs. Nothing else receives it. It holds the app version, the Android version, the user and device name, the state of the word lists, app updates and Chinese engine, and totals for the installed version:
 
 - dictations, update errors, and tidy-ups that were retried or not used,
-- for dictations sent to a cloud speech model, how quickly the microphone started: how many recordings fell into each of eight fixed delay ranges, how many started only after the finger had left, the longest delay, how many were the first since the keyboard started, how often the microphone could not be started, and how many touches on Dictate were called off.
+- for dictations sent to a cloud speech model, how quickly the microphone started: how many recordings fell into each of eight fixed delay ranges, how many started only after the finger had left, the longest delay, how many were the first since the keyboard started, how often the microphone could not be started, and how many were cancelled by sliding off Dictate or by the phone taking the touch away.
 
 It never holds dictated text, audio, sound levels, the app you dictated into, or a list of single dictations with their times.
 

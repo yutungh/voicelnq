@@ -71,7 +71,7 @@
 				"worstMs": { "type": "integer", "minimum": 0, "description": "The longest delay." },
 				"firstStarts": { "type": "integer", "minimum": 0, "description": "Recordings that were the first since the keyboard service started." },
 				"failures": { "type": "integer", "minimum": 0, "description": "Times the microphone could not be started." },
-				"cancels": { "type": "integer", "minimum": 0, "description": "Presses on Dictate called off before they were a tap: nothing was kept or sent." }
+				"cancels": { "type": "integer", "minimum": 0, "description": "Recordings cancelled by the touch that started them, by sliding off Dictate or because the phone took the touch away: nothing was kept or sent." }
 			}
 		},
 		"profile": {

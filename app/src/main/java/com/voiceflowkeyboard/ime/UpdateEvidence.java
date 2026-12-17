@@ -56,7 +56,7 @@ final class UpdateEvidence {
     int captureWorstMs;
     /** Starts that were the first since the keyboard service started. */
     int captureFirstStarts;
-    /** The microphone could not be started, and presses called off before they were a tap. */
+    /** The microphone could not be started, and recordings cancelled by the touch that started them. */
     int captureFailures;
     int captureCancels;
 
@@ -158,7 +158,7 @@ final class UpdateEvidence {
         return total;
     }
 
-    /** The {@code capture} block, the same in this phone's file and in its status; null before any press. */
+    /** The {@code capture} block, the same in this phone's file and in its status; null before there is any. */
     JSONObject captureJson() throws JSONException {
         if (captureCount() + captureFailures + captureCancels == 0) {
             return null;
